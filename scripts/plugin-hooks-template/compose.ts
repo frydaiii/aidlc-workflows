@@ -97,13 +97,14 @@ const KIRO_KAS_LAYOUT = (() => {
 })();
 const IS_COPILOT = HARNESS_NAME === "copilot";
 const IS_OPENCODE = HARNESS_NAME === "opencode";
+const IS_ANTIGRAVITY = HARNESS_NAME === "antigravity";
 const STAGES_DIR = join(HARNESS_DIR, "aidlc-common", "stages");
-// The harness's skill-discovery root: Copilot's .github/skills, Codex's
-// .agents/skills (it ships no <harnessDir>/skills; same rule as the engine's
-// resolveSkillsPath), else <harnessDir>/skills.
+// The harness's skill-discovery root: Copilot's .github/skills, Codex's and
+// Antigravity's .agents/skills (they ship no <harnessDir>/skills; same rule as
+// the engine's resolveSkillsPath), else <harnessDir>/skills.
 const SKILLS_DIR = IS_COPILOT
   ? join(PROJECT_DIR, ".github", "skills")
-  : HARNESS_NAME === "codex" && !existsSync(join(HARNESS_DIR, "skills"))
+  : (HARNESS_NAME === "codex" || IS_ANTIGRAVITY) && !existsSync(join(HARNESS_DIR, "skills"))
     ? join(PROJECT_DIR, ".agents", "skills")
     : join(HARNESS_DIR, "skills");
 const PHASES = ["initialization", "ideation", "inception", "construction", "operation"];
@@ -232,6 +233,7 @@ function pluginNameFromRoot(): string {
     if (SAFE_PLUGIN_KEY.test(name)) return name;
   } catch { /* fall through to the host manifest */ }
   for (const md of [
+    ".antigravity-plugin",
     ".claude-plugin",
     ".codex-plugin",
     ".opencode-plugin",
@@ -1249,6 +1251,16 @@ function emitCopilotNativeAgent({ file, content }: CopyContext): string {
   return content.replace(m[0], () => `---\n${fm}\n---\n`);
 }
 
+function emitAntigravityNativeAgent({ file, content }: CopyContext): string {
+  const m = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  if (!m) throw new Error(`${file}: plugin agent has no closed frontmatter block`);
+  const fm = m[1]
+    .split(/\r?\n/)
+    .filter((line) => !/^(tier|model|effort|disallowedTools|subagent|mainAgent):/.test(line));
+  fm.push("subagent: true", "mainAgent: false");
+  return content.replace(m[0], () => `---\n${fm.join("\n")}\n---\n`);
+}
+
 function combinePrechecks(...checks: Array<CopyPrecheck | undefined>): CopyPrecheck {
   return (ctx) => checks.every((check) => check === undefined || check(ctx));
 }
@@ -1328,10 +1340,12 @@ interface KiroPluginAgentPrechecks {
   agent: CopyPrecheck;
 }
 
-// OpenCode and Copilot dispatch from native Markdown rosters outside .aidlc.
-// A plugin persona is the source for the native twin emitted later in this
-// pass, so accept a stage reference only when that twin survives projection.
+// OpenCode, Copilot, and Antigravity dispatch from native Markdown rosters
+// outside the engine dir. A plugin persona is the source for the native twin
+// emitted later in this pass, so accept a stage reference only when that twin
+// survives projection.
 function nativeAgentsDir(): string {
+  if (IS_ANTIGRAVITY) return join(PROJECT_DIR, ".agents", "agents");
   return join(PROJECT_DIR, IS_COPILOT ? ".github" : ".opencode", "agents");
 }
 
@@ -1558,7 +1572,7 @@ async function kiroPluginAgentPrechecks(): Promise<KiroPluginAgentPrechecks | nu
       : HARNESS_LEAF === ".codex"
         ? ".toml"
         : ".md";
-  const surfaceDir = HARNESS_LEAF === ".aidlc"
+  const surfaceDir = HARNESS_LEAF === ".aidlc" || IS_ANTIGRAVITY
     ? nativeAgentsDir()
     : join(HARNESS_DIR, "agents");
   const trustedAgents = new Set<string>();
@@ -1594,7 +1608,9 @@ async function kiroPluginAgentPrechecks(): Promise<KiroPluginAgentPrechecks | nu
             ? `author ${HARNESS_LEAF}/agents/${gap.agent}.json (agent-v1 JSON)`
             : HARNESS_LEAF === ".codex"
               ? `author ${HARNESS_LEAF}/agents/${gap.agent}.toml (the shipped aidlc-*-agent.toml shape)`
-              : IS_COPILOT
+              : IS_ANTIGRAVITY
+                ? `author .agents/agents/${gap.agent}.md (an Antigravity custom subagent with closed frontmatter)`
+                : IS_COPILOT
                 ? `author .github/agents/${gap.agent}.md (a Copilot custom agent with closed frontmatter)`
                 : `author .opencode/agents/${gap.agent}.md (an OpenCode subagent with closed frontmatter)`,
       );
@@ -1945,7 +1961,7 @@ function findAgentFile(slug: string): string | null {
 function personaTwinFiles(slug: string): Array<{ path: string; toml: boolean }> {
   const twin = HARNESS_LEAF === ".codex"
     ? { path: join(HARNESS_DIR, "agents", `${slug}.toml`), toml: true }
-    : HARNESS_LEAF === ".aidlc"
+    : HARNESS_LEAF === ".aidlc" || IS_ANTIGRAVITY
       ? { path: join(nativeAgentsDir(), `${slug}.md`), toml: false }
       : HARNESS_LEAF === ".kiro"
         ? { path: join(HARNESS_DIR, "aidlc-common", "personas", `${slug}.md`), toml: false }
@@ -2394,6 +2410,15 @@ try {
         "Copilot native agents",
         copilotNativeAgentPrecheck(rosterDir),
         (ctx) => projectOpencodeAgentMemory(emitCopilotNativeAgent(ctx)),
+      ) || changed;
+    } else if (IS_ANTIGRAVITY) {
+      const rosterDir = nativeAgentsDir();
+      changed = copyTreeNoClobber(
+        join(PLUGIN_ROOT, "agents"),
+        rosterDir,
+        "Antigravity native agents",
+        installedNameCollisionPrecheck(rosterDir, "agents"),
+        (ctx) => projectOpencodeAgentMemory(emitAntigravityNativeAgent(ctx)),
       ) || changed;
     }
   }

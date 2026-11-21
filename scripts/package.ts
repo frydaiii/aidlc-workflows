@@ -441,7 +441,7 @@ function transform(
     // (aidlc-includes.ts ACTIVE_MEMORY_DIR), the same path on every install.
     const posixPath = srcPath.split(sep).join("/");
     if (
-      (harness === "cursor" || harness === "opencode" || harness === "copilot") &&
+      (harness === "cursor" || harness === "opencode" || harness === "copilot" || harness === "antigravity") &&
       posixPath.includes("/agents/") &&
       posixPath.endsWith("-agent.md")
     ) {
@@ -1161,7 +1161,7 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
   const dir = escapeRegExp(m.harnessDir);
   const options = copyLaunchPrefix(m.harnessDir).slice("bun ".length);
   const launch = new RegExp(
-    String.raw`\bbun([ \t]+)(\\?["'])?(\$\{?CLAUDE_PROJECT_DIR\}?/)?(?=${dir}/(?:tools|hooks)/aidlc)`,
+    String.raw`\bbun([ \t]+)(\\?["'])?((?:\.\./)+|\$\{?CLAUDE_PROJECT_DIR\}?/)?(?=${dir}/(?:tools|hooks)/aidlc)`,
     "g",
   );
   const cursorShell = `Shell(bun:${m.harnessDir}/`;
@@ -1186,7 +1186,7 @@ function rewriteCopyLaunches(outRoot: string, m: HarnessManifest): void {
 function checkCopyLaunches(outRoot: string, m: HarnessManifest): void {
   const dir = escapeRegExp(m.harnessDir);
   const plain = new RegExp(
-    String.raw`\bbun[ \t]+(?:run[ \t]+)?(?:\\?["'])?(?:\$\{?CLAUDE_PROJECT_DIR\}?/)?${dir}/(?:tools|hooks)/aidlc|Shell\(bun:${dir}/`,
+    String.raw`\bbun[ \t]+(?:run[ \t]+)?(?:\\?["'])?(?:(?:\.\./)+|\$\{?CLAUDE_PROJECT_DIR\}?/)?${dir}/(?:tools|hooks)/aidlc|Shell\(bun:${dir}/`,
   );
   for (const file of walk(outRoot)) {
     if (file.endsWith(".ts")) continue;
@@ -1577,12 +1577,13 @@ function rewriteNativeInvocations(
   // <harness>` dispatcher route. Only these project onto that route; any other
   // hook file keeps the generic one-argument `engine hook <name>` rewrite.
   const adapterHookNames: Record<string, true> = {
+    "antigravity-adapter": true,
     "kiro-adapter": true,
     "codex-adapter": true,
     "cursor-adapter": true,
     "copilot-adapter": true,
   };
-  const projectPrefix = String.raw`(?:"?(?:\$\{?CLAUDE_PROJECT_DIR\}?/)?`;
+  const projectPrefix = String.raw`(?:"?(?:(?:\.\./)+|\$\{?CLAUDE_PROJECT_DIR\}?/)?`;
   const suffix = `"?)`;
   const toolPattern = new RegExp(
     String.raw`\bbun\s+${projectPrefix}${harnessDir}/tools/aidlc(?:-([a-z0-9-]+))?\.ts${suffix}`,

@@ -134,7 +134,7 @@ export type InvalidInstalledPlugin = {
 
 export type PluginInventory = {
   capability: InventoryCapability;
-  harness: "claude" | "codex" | "kiro" | "cursor" | "copilot" | "opencode";
+  harness: "antigravity" | "claude" | "codex" | "kiro" | "cursor" | "copilot" | "opencode";
   source?: string;
   installed: InstalledPlugin[];
   invalid: InvalidInstalledPlugin[];
@@ -275,6 +275,7 @@ export function pluginSourceHash(root: string): string {
 }
 
 function hostManifestDirectory(harness: PluginInventory["harness"]): string {
+  if (harness === "antigravity") return ".antigravity-plugin";
   if (harness === "claude") return ".claude-plugin";
   if (harness === "codex") return ".codex-plugin";
   if (harness === "kiro") return ".kiro-plugin";
@@ -451,6 +452,7 @@ function harnessKind(harnessDir = runtimeHarnessDir(), projectDir = resolveProje
   // and Copilot share .aidlc.
   const declared = runtimeHarnessName(projectDir, harnessDir);
   if (
+    declared === "antigravity" ||
     declared === "claude" ||
     declared === "codex" ||
     declared === "kiro" ||
@@ -461,6 +463,7 @@ function harnessKind(harnessDir = runtimeHarnessDir(), projectDir = resolveProje
   ) {
     return declared === "kiro-ide" ? "kiro" : declared;
   }
+  if (harnessDir === ".antigravity") return "antigravity";
   if (harnessDir === ".codex") return "codex";
   if (harnessDir === ".kiro") return "kiro";
   if (harnessDir === ".cursor") return "cursor";
@@ -1476,6 +1479,7 @@ export function cutPluginFragment(content: string, start: number, end: number): 
 // inline lead reads. Kiro CLI's agent JSON loads its prompt from the Markdown
 // persona, and the other harnesses dispatch from it directly.
 export function personaTwinRels(harness: string, harnessDir: string, slug: string): string[] {
+  if (harness === "antigravity") return [`.agents/agents/${slug}.md`];
   if (harness === "codex") return [`${harnessDir}/agents/${slug}.toml`];
   if (harness === "opencode") return [`.opencode/agents/${slug}.md`];
   if (harness === "copilot") return [`.github/agents/${slug}.md`];

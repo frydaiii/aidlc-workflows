@@ -38,8 +38,9 @@ import { KIRO_HOOK_GROUPS } from "../harness/kiro-ide/hooks/aidlc-kiro-tool-name
 import kiro from "../harness/kiro/manifest.ts";
 import type { WorkResult } from "../tests/harness/work-open.ts";
 
-export const HARNESSES = ["claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"] as const;
+export const HARNESSES = ["antigravity", "claude", "codex", "copilot", "cursor", "kiro", "kiro-ide", "opencode"] as const;
 const HARNESS_DIRS: Record<(typeof HARNESSES)[number], string> = {
+  antigravity: ".agents",
   claude: ".claude",
   codex: ".codex",
   copilot: ".github",
@@ -50,6 +51,7 @@ const HARNESS_DIRS: Record<(typeof HARNESSES)[number], string> = {
 };
 // Where a copied project's own tool is: `bun <dir>/tools/aidlc.ts`.
 const COPY_TOOL_DIRS: Record<(typeof HARNESSES)[number], string> = {
+  antigravity: ".antigravity",
   claude: ".claude",
   codex: ".codex",
   copilot: ".aidlc",
@@ -60,9 +62,9 @@ const COPY_TOOL_DIRS: Record<(typeof HARNESSES)[number], string> = {
 };
 // A hook command a tree wires: the installed `aidlc engine ...`, a copy's own
 // `bun <dir>/tools/aidlc.ts engine ...`, or a copy's adapter file itself
-// (Copilot and Cursor).
+// (Antigravity, Copilot and Cursor).
 const DISPATCHED = /^(?:aidlc|bun (?:"\$CLAUDE_PROJECT_DIR\/)?\.[a-z]+\/tools\/aidlc\.ts"?) engine (?:hook|adapter) [a-z0-9-]+(?: [a-z0-9-]+)*$/;
-const ADAPTER_FILE = /^bun \.[a-z]+\/hooks\/aidlc-[a-z]+-adapter\.ts [a-z0-9-]+$/;
+const ADAPTER_FILE = /^bun (?:\.\.\/)*\.[a-z]+\/hooks\/aidlc-[a-z]+-adapter\.ts [a-z0-9-]+$/;
 // A Kiro CLI hook line ends with its row's exit shape; the command is what comes before it.
 const KIRO_HOOK_SUFFIX = kiro.hookCommandSuffix ?? "";
 function hookCommandOf(line: string): string {

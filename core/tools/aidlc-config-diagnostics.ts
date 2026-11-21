@@ -121,11 +121,13 @@ export type RuntimeRecord = {
 // answers use `current`, `amazon-bedrock`, or `other`.
 export type ProviderKind = "current" | "amazon-bedrock" | "builtin" | "other";
 
-// Kiro CLI and Kiro IDE provide their own model access. AI-DLC has no provider
-// decision to ask, write, or check for them, even when a legacy answer exists.
-export type BedrockOrientedHarness = Exclude<ModelHarness, "kiro" | "kiro-ide">;
+// Kiro CLI, Kiro IDE, and Antigravity CLI provide their own model access.
+// AI-DLC has no provider decision to ask, write, or check for them, even when
+// a legacy answer exists.
+export type BedrockOrientedHarness = Exclude<ModelHarness, "antigravity" | "kiro" | "kiro-ide">;
 
 const HARNESS_OWNED_MODEL_ACCESS: ReadonlySet<ModelHarness> = new Set<ModelHarness>([
+  "antigravity",
   "kiro",
   "kiro-ide",
 ]);
@@ -595,6 +597,7 @@ export function readConfigDiagnosticRecords(harnessRoot: string): ConfigDiagnost
   }
   const distribution = value.distribution;
   if (
+    distribution !== "antigravity" &&
     distribution !== "claude" &&
     distribution !== "codex" &&
     distribution !== "copilot" &&
@@ -801,6 +804,7 @@ export function runtimeCommandFiles(
     join(projectDir, harnessDir, "skills"),
     join(projectDir, ".github", "hooks"),
     join(projectDir, ".opencode", "command"),
+    join(projectDir, ".agents", "plugins", "aidlc"),
   ];
   const direct = [
     join(projectDir, harnessDir, "settings.json"),
@@ -828,7 +832,7 @@ export function runtimeRequirements(files: readonly string[]): {
       continue;
     }
     bun ||= /\bbun\s+[^\n]*(?:aidlc|\.ts)/.test(text);
-    aidlc ||= /\baidlc\s+engine\b/.test(text);
+    aidlc ||= /\baidlc\s+(?:--project-dir\s+\S+\s+)?engine\b/.test(text);
   }
   return { bun, aidlc };
 }
@@ -921,6 +925,11 @@ const HARNESS_CLI: Record<
     standIn?: (directory: string) => boolean;
   }
 > = {
+  antigravity: {
+    command: "agy",
+    required: true,
+    install: "Install Antigravity CLI and ensure `agy --version` works.",
+  },
   claude: {
     command: "claude",
     required: true,
@@ -2975,11 +2984,13 @@ export function workspaceSiblingIssues(
     path: join(projectDir, "aidlc"),
     reason: "the harness-neutral workspace root",
   }];
-  if (harness === "codex") {
+  if (harness === "codex" || harness === "antigravity") {
     required.push({
-      id: "codex-agents-sibling-missing",
+      id: `${harness}-agents-sibling-missing`,
       path: join(projectDir, ".agents"),
-      reason: "the Codex skills sibling",
+      reason: harness === "antigravity"
+        ? "the Antigravity CLI .agents sibling"
+        : "the Codex skills sibling",
     });
   }
   if (harness === "opencode" || harness === "copilot") {
@@ -3059,6 +3070,9 @@ export function trustFilesForHarness(
   }
   if (harness === "copilot") {
     files.push(join(projectDir, ".github", "hooks", "aidlc.json"), copilotConfigPath());
+  }
+  if (harness === "antigravity") {
+    files.push(join(projectDir, ".agents", "plugins", "aidlc", "hooks.json"));
   }
   if (harness === "opencode") files.push(join(projectDir, rootIntegrationTarget(projectDir, "opencode.json")));
   return [...new Set(files)];

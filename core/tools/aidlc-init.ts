@@ -887,6 +887,7 @@ function configPositionals(argv: readonly string[]): Array<{ value: string; inde
 
 function modelHarness(value: string): ModelHarness {
   if (
+    value === "antigravity" ||
     value === "claude" ||
     value === "codex" ||
     value === "copilot" ||
@@ -5483,6 +5484,8 @@ function generatedOverlayCandidate(rel: string, harnessDir: string): boolean {
     rel.startsWith(`${harnessDir}/tools/`) ||
     rel.startsWith(`${harnessDir}/skills/`) ||
     rel.startsWith(".agents/skills/") ||
+    rel.startsWith(".agents/agents/") ||
+    rel.startsWith(".agents/plugins/aidlc/") ||
     rel.startsWith(".github/skills/") ||
     rel.startsWith(".github/agents/");
 }
@@ -8983,6 +8986,9 @@ function firstRunNextCommands(distribution: string): [string, string] {
   }
   if (distribution === "copilot") {
     return ["copilot                        open Copilot CLI in this repo", '/aidlc "what you want built"  describe your first intent'];
+  }
+  if (distribution === "antigravity") {
+    return ["agy                            open Antigravity CLI in this repo", '/aidlc "what you want built"  describe your first intent'];
   }
   return ["claude                         open Claude Code in this repo", '/aidlc "what you want built"  describe your first intent'];
 }

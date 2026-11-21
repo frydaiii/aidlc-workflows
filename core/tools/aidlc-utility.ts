@@ -4300,6 +4300,7 @@ function hostRegistrationFiles(projectDir: string, harnessDir: string, harnessNa
   const files = [join(harnessRoot, "settings.json"), join(harnessRoot, "hooks.json")];
   if (harnessDir === ".cursor") files.push(join(harnessRoot, "cli.json"));
   if (harnessName === "copilot") files.push(join(projectDir, ".github", "hooks", "aidlc.json"));
+  if (harnessDir === ".antigravity") files.push(join(projectDir, ".agents", "plugins", "aidlc", "hooks.json"));
   const agentsDir = join(harnessRoot, "agents");
   if (existsSync(agentsDir)) {
     files.push(...readdirSync(agentsDir).filter((name) => name.endsWith(".json")).map((name) => join(agentsDir, name)));
@@ -4610,7 +4611,8 @@ export async function collectDoctorReport(
       const legacy = [...commands, ...personaCommands].filter(bunShaped);
       let nativeHooks = commands.some((command) =>
         ["hook", "adapter", "statusline"].some((noun) =>
-          command.includes(`${TRUSTED_COMMAND_PREFIX} ${noun}`)
+          command.includes(`${TRUSTED_COMMAND_PREFIX} ${noun}`) ||
+          new RegExp(`\\baidlc\\s+--project-dir\\s+\\S+\\s+engine\\s+${noun}\\b`).test(command)
         )
       );
       let nativePermission = false;
@@ -4649,6 +4651,10 @@ export async function collectDoctorReport(
       } else if (currentHarnessName === "copilot") {
         // Copilot has no project command allowlist. Its folder-trust contract
         // is checked separately below; this row verifies native hook wiring.
+        nativePermission = nativeHooks;
+      } else if (currentHarnessDir === ".antigravity") {
+        // Antigravity CLI has no separate project command allowlist file;
+        // native hook wiring lives in .agents/plugins/aidlc/hooks.json.
         nativePermission = nativeHooks;
       } else if (currentHarnessName === "opencode") {
         const configPath = ["opencode.json", "opencode.jsonc"]
@@ -5164,6 +5170,7 @@ export async function collectDoctorReport(
       );
     }
     if (harness === ".cursor") tsHooks.push("aidlc-cursor-adapter");
+    if (harness === ".antigravity") tsHooks.push("aidlc-antigravity-adapter");
     for (const h of tsHooks) {
       const hookPath = join(projectDir, harness, "hooks", `${h}.ts`);
       results.push({
@@ -5348,6 +5355,25 @@ export async function collectDoctorReport(
       label: "project is in a git repository (Cursor may skip project hooks outside one)",
       fix: "run `git init` in this project, then fully restart Cursor and trust the folder",
     });
+  } else if (harness === ".antigravity") {
+    // Antigravity CLI: engine tree lives in .antigravity/; native discovery
+    // surfaces ride .agents/plugins/aidlc/ (hooks + onboarding rule),
+    // .agents/skills/ (orchestrator + runners + session skills), and
+    // .agents/agents/ (persona subagents).
+    for (const [file, what] of [
+      [".agents/plugins/aidlc/plugin.json", "workspace plugin manifest"],
+      [".agents/plugins/aidlc/hooks.json", "hook wiring"],
+      [".agents/plugins/aidlc/rules/AGENTS.md", "onboarding + active-memory pointer"],
+      [".agents/skills/aidlc/SKILL.md", "/aidlc entry point"],
+      [".agents/agents/aidlc-developer-agent.md", "persona custom subagents"],
+      ["AGENTS.md", "shared root onboarding"],
+    ] as const) {
+      results.push({
+        pass: existsSync(join(projectDir, file)),
+        label: `${file} present (${what})`,
+        fix: projectedFileRepair("antigravity", file),
+      });
+    }
   } else if (harness === ".aidlc") {
     // opencode: the wiring config is the project-root opencode.json/jsonc
     // (permissions + the method-include instructions glob) plus the /aidlc

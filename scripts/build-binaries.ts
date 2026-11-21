@@ -2526,12 +2526,18 @@ function buildTarget(target: TargetConfig): TargetResult {
       "scope-table-check",
       ["engine", "gen", "scope-table", "--check"],
     ));
+    result.gates.push(harnessRuntimeGate(actual.artifact, "antigravity", ".antigravity"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "codex", ".codex"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "cursor", ".cursor"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "kiro", ".kiro"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "kiro-ide", ".kiro"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "copilot", ".aidlc"));
     result.gates.push(harnessRuntimeGate(actual.artifact, "opencode", ".aidlc"));
+    result.gates.push(harnessProbeGate(
+      actual.artifact,
+      "antigravity",
+      ".agents/plugins/aidlc/hooks.json present (hook wiring)",
+    ));
     result.gates.push(harnessProbeGate(
       actual.artifact,
       "kiro",
