@@ -490,7 +490,7 @@ mkdirSync(resultsDir, { recursive: true });
 // lets a pid that cannot be found still name the chat. CLAUDECODE and the rest
 // of the host's variables are left alone: they say which host is running, not
 // which chat.
-for (const hostChat of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "KIRO_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_ENTRYPOINT", "SANDBOX_RUNTIME"]) {
+for (const hostChat of ["CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "KIRO_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "CLAUDE_CODE_ENTRYPOINT", "SANDBOX_RUNTIME"]) {
   delete process.env[hostChat];
 }
 

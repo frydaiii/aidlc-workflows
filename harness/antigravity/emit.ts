@@ -37,8 +37,8 @@ const POST_TOOL_MATCHER =
 // Antigravity runs each hook command with cwd set to the directory containing
 // hooks.json (.agents/plugins/aidlc/), so the copy-channel command reaches the
 // engine dir via `../../../.antigravity/hooks/aidlc-antigravity-adapter.ts`.
-// The native pass in scripts/package.ts rewrites that path to
-// `aidlc engine adapter antigravity <target>`.
+// The native pass in scripts/package.ts preserves the relative upward prefix as
+// `aidlc --project-dir ../../.. engine adapter antigravity <target>`.
 function emitHooksJson(harnessDir: string): string {
   const cmd = (target: string): string =>
     `bun ../../../${harnessDir}/hooks/aidlc-antigravity-adapter.ts ${target}`;

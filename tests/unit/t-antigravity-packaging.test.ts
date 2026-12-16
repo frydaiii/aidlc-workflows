@@ -104,11 +104,11 @@ describe("t-antigravity-packaging dist/antigravity parity + shell shape", () => 
     );
     expect(existsSync(releaseHooksPath)).toBe(true);
     const releaseHooksText = readFileSync(releaseHooksPath, "utf-8");
-    expect(releaseHooksText).toContain("aidlc engine adapter antigravity session-start");
-    expect(releaseHooksText).toContain("aidlc engine adapter antigravity record-human-turn");
-    expect(releaseHooksText).toContain("aidlc engine adapter antigravity guard-tool-call");
-    expect(releaseHooksText).toContain("aidlc engine adapter antigravity post-tool");
-    expect(releaseHooksText).toContain("aidlc engine adapter antigravity continue-workflow");
+    expect(releaseHooksText).toContain("aidlc --project-dir ../../.. engine adapter antigravity session-start");
+    expect(releaseHooksText).toContain("aidlc --project-dir ../../.. engine adapter antigravity record-human-turn");
+    expect(releaseHooksText).toContain("aidlc --project-dir ../../.. engine adapter antigravity guard-tool-call");
+    expect(releaseHooksText).toContain("aidlc --project-dir ../../.. engine adapter antigravity post-tool");
+    expect(releaseHooksText).toContain("aidlc --project-dir ../../.. engine adapter antigravity continue-workflow");
     expect(releaseHooksText).not.toContain("bun ");
   });
 

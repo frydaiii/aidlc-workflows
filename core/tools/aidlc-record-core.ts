@@ -1305,6 +1305,8 @@ export function classifyFirstContact(
 // names no chat in the shell.
 function hostNamedChat(projectDir: string): string | null {
   switch (runtimeHarnessDir(projectDir)) {
+    case ".antigravity":
+      return validSessionId(process.env.ANTIGRAVITY_CONVERSATION_ID);
     case ".codex":
       return validSessionId(process.env.CODEX_THREAD_ID);
     case ".claude":
@@ -1317,13 +1319,19 @@ function hostNamedChat(projectDir: string): string | null {
 }
 
 // The hosts whose agent commands name the chat they run in, by tree: Claude
-// Code, Codex and Kiro CLI through hostNamedChat's variables, opencode through
-// the override its plugin hands each command. Cursor, Copilot and Kiro IDE
-// (Kiro CLI v3 runs its tree) find a command's chat only through the process
-// tree, which the chats of one window share; on Cursor and Copilot the hook
-// before each of the agent's shell commands writes that command's chat there
-// unless the tree already names it (writeChatUnlessNamed).
-export const CHAT_NAMING_HOSTS: ReadonlySet<string> = new Set(["claude", "codex", "kiro", "opencode"]);
+// Code, Codex, Antigravity CLI, and Kiro CLI through hostNamedChat's variables,
+// opencode through the override its plugin hands each command. Cursor, Copilot
+// and Kiro IDE (Kiro CLI v3 runs its tree) find a command's chat only through
+// the process tree, which the chats of one window share; on Cursor and Copilot
+// the hook before each of the agent's shell commands writes that command's chat
+// there unless the tree already names it (writeChatUnlessNamed).
+export const CHAT_NAMING_HOSTS: ReadonlySet<string> = new Set([
+  "antigravity",
+  "claude",
+  "codex",
+  "kiro",
+  "opencode",
+]);
 
 // Whether the host itself names the chat this command runs in (its own
 // variable in the agent's shell, or the id its plugin hands each command), not
@@ -1365,9 +1373,13 @@ export function carriesAgentHostSign(env: NodeJS.ProcessEnv = process.env): bool
 }
 
 // A chat's own id is on this command: the one a hook's child or a host's plugin
-// is handed, or the thread id Codex gives the commands it runs.
+// is handed, or the thread/conversation id Codex or Antigravity CLI gives the commands it runs.
 export function chatIdOnCommand(env: NodeJS.ProcessEnv = process.env): boolean {
-  return validSessionId(env.AIDLC_SESSION_OVERRIDE) !== null || validSessionId(env.CODEX_THREAD_ID) !== null;
+  return (
+    validSessionId(env.AIDLC_SESSION_OVERRIDE) !== null ||
+    validSessionId(env.CODEX_THREAD_ID) !== null ||
+    validSessionId(env.ANTIGRAVITY_CONVERSATION_ID) !== null
+  );
 }
 
 // Both ends of this command are a terminal. On its own this says nothing about

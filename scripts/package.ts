@@ -1584,13 +1584,14 @@ function rewriteNativeInvocations(
     "copilot-adapter": true,
   };
   const projectPrefix = String.raw`(?:"?(?:(?:\.\./)+|\$\{?CLAUDE_PROJECT_DIR\}?/)?`;
+  const hookProjectPrefix = String.raw`(?:"?(?:((?:\.\./)+)|\$\{?CLAUDE_PROJECT_DIR\}?/)?`;
   const suffix = `"?)`;
   const toolPattern = new RegExp(
     String.raw`\bbun\s+${projectPrefix}${harnessDir}/tools/aidlc(?:-([a-z0-9-]+))?\.ts${suffix}`,
     "gi",
   );
   const hookPattern = new RegExp(
-    String.raw`\bbun\s+${projectPrefix}${harnessDir}/hooks/aidlc-([a-z0-9-]+)\.ts${suffix}`,
+    String.raw`\bbun\s+${hookProjectPrefix}${harnessDir}/hooks/aidlc-([a-z0-9-]+)\.ts${suffix}`,
     "gi",
   );
   const bareToolPattern = new RegExp(
@@ -1653,10 +1654,15 @@ function rewriteNativeInvocations(
       bareToolPattern,
       (_match, delegate: string) => trustedCommand(delegate),
     );
-    value = value.replace(hookPattern, (_match, hook: string) => {
-      if (adapterHookNames[hook]) return trustedCommand(`adapter ${m.name}`);
-      if (hook === "statusline") return trustedCommand("statusline");
-      return trustedCommand(`hook ${hook}`);
+    value = value.replace(hookPattern, (_match, relUp: string | undefined, hook: string) => {
+      const cmd = adapterHookNames[hook]
+        ? trustedCommand(`adapter ${m.name}`)
+        : hook === "statusline"
+        ? trustedCommand("statusline")
+        : trustedCommand(`hook ${hook}`);
+      if (!relUp) return cmd;
+      const projectDir = relUp.replace(/\/$/, "");
+      return cmd.replace(/^aidlc\b/, `aidlc --project-dir ${projectDir}`);
     });
     value = value.replaceAll(
       `"bun \\\\${m.harnessDir}/tools/.*"`,
