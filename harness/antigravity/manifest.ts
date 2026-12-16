@@ -26,8 +26,6 @@ import onboardingFills from "./onboarding.fills.ts";
 const manifest: HarnessManifest = {
   name: "antigravity",
   productName: "Antigravity CLI",
-  choiceName: "Antigravity CLI",
-  choiceNote: "Antigravity CLI (agy)",
   configNextStep: "run `agy`, then `/aidlc --doctor`",
   hookActivation: {
     recovery:
@@ -37,6 +35,10 @@ const manifest: HarnessManifest = {
       "This is expected before your first Antigravity CLI chat in this folder. If you already started one, " +
       "check `/hooks` in `agy` to confirm the `aidlc` plugin is enabled (or run `agy plugin enable aidlc`), " +
       "restart `agy` in <folder>, and run doctor again.",
+    agentStep:
+      "Antigravity CLI is not running AI-DLC's `aidlc` workspace plugin in this session. Do not retry and do not ask the " +
+      "person to answer again. Show the person this line and end your turn: " +
+      '"Run `agy plugin enable aidlc`, quit Antigravity CLI and start `agy` again in <folder>, then type <entry> to carry on."',
   },
   // Antigravity CLI marks every shell command its agent runs with
   // ANTIGRAVITY_AGENT and ANTIGRAVITY_CONVERSATION_ID (measured live on agy 1.5.14).

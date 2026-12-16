@@ -185,7 +185,7 @@ describe("t151 neutral and native onboarding", () => {
     const sharing = HARNESS_MATRIX.filter((h) => h.manifest.rootIntegrations.some(
       (integration) => integration.path === "AGENTS.md" && integration.shared === "identical",
     ));
-    expect(sharing.map((h) => h.name)).toEqual(["codex", "cursor", "kiro", "kiro-ide", "opencode"]);
+    expect(sharing.map((h) => h.name)).toEqual(["antigravity", "codex", "cursor", "kiro", "kiro-ide", "opencode"]);
     const expected = Buffer.from(NEUTRAL);
     for (const harness of sharing) {
       expect(readFileSync(harness.onboardingDist), harness.name).toEqual(expected);

@@ -7863,10 +7863,29 @@ function unchangedManagedBlockHash(
     : undefined;
 }
 
+const RUNTIME_MENU_ORDER = [
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "kiro",
+  "kiro-ide",
+  "opencode",
+] as const;
+
+function runtimeMenuPriority(entry: string): number {
+  const index = RUNTIME_MENU_ORDER.indexOf(entry as (typeof RUNTIME_MENU_ORDER)[number]);
+  return index < 0 ? RUNTIME_MENU_ORDER.length : index;
+}
+
 function addRuntimeDistributions(roots: string[], root: string): boolean {
   if (!existsSync(root)) return false;
   let added = false;
-  for (const entry of readdirSync(root).sort()) {
+  for (
+    const entry of readdirSync(root).sort((a, b) =>
+      runtimeMenuPriority(a) - runtimeMenuPriority(b) || a.localeCompare(b)
+    )
+  ) {
     const candidate = join(root, entry);
     if (!statSync(candidate).isDirectory()) continue;
     roots.push(candidate);

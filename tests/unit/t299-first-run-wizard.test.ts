@@ -51,6 +51,7 @@ const HARNESS_NAMES = [
   "kiro",
   "kiro-ide",
   "opencode",
+  "antigravity",
 ] as const;
 
 afterAll(() => {

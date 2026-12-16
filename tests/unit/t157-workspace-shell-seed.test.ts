@@ -171,6 +171,13 @@ describe("t157 seeded workspace shell + re-rooted .gitignore (SEED)", () => {
         expect(rule).toContain("alwaysApply: true");
         expect(rule).toContain("aidlc/.aidlc-engine/active-memory/org.md");
         expect(existsSync(harness.onboardingDist)).toBe(true);
+      } else if (harness.capabilities.memoryInclude === "antigravity-plugin") {
+        const pluginRules = readFileSync(
+          join(harness.distRoot, ".agents", "plugins", "aidlc", "rules", "AGENTS.md"),
+          "utf-8",
+        );
+        expect(pluginRules, harness.name).toContain("aidlc/.aidlc-engine/active-memory/org.md");
+        expect(existsSync(harness.onboardingDist)).toBe(true);
       } else {
         // opencode: the instructions glob in the project-root opencode.json is
         // the native include surface; AGENTS.md is the auto-read rules file.

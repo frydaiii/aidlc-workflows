@@ -526,6 +526,11 @@ export async function run(
   }
 
   if (target === "guard-tool-call") {
+    try {
+      recordPreWorkflowHeartbeat(projectDir, "antigravity-guard-tool-call");
+    } catch {
+      // best-effort
+    }
     const { toolName, toolInput } = mapToolCall(agy.toolCall);
     const agent = activeSubagent();
     const basePayload = {

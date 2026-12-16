@@ -462,6 +462,10 @@ describe("t266 conversation-language rule layer", () => {
           surface = join(harness.distRoot, "opencode.json");
           required = `${COPY_DIR}/**/*.md`;
           break;
+        case "antigravity-plugin":
+          surface = join(harness.distRoot, ".agents", "plugins", "aidlc", "rules", "AGENTS.md");
+          required = `${COPY_DIR}/org.md`;
+          break;
         default:
           throw new Error(
             `${harness.name} declares memoryInclude "${include}" with no assertion here — ` +
