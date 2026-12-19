@@ -28,6 +28,9 @@ import {
 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import {
+  APPROVAL_GATE_CHOICES, ASK_WHAT_CHANGES, changeWaitsForTheirWords, stripRecommendedDecorator,
+} from "./aidlc-reply-reader.ts";
 import { putBackBeforePick, sayWritesDuringWork } from "./aidlc-before-pick.ts";
 import { buildStartListing, remoteBranchCopies, unitSourceManifests, withPlacesLinkedLate } from "./aidlc-brought-files.ts";
 import {
@@ -298,9 +301,6 @@ import {
   readRecordedSourceCheckouts,
   sourceBoundaryRepairStep,
   sourceWalkReach,
-  KEPT_OUTPUTS_FIELD,
-  keptSummaryOutputs,
-  SUMMARY_AUTHORIZATION_FIELD,
   UNIT_NAME_REGEX,
   attemptEventDefinitelyBefore,
   resolveAuditProjectPath,
@@ -321,7 +321,7 @@ import { generateFireId, recordUnfinishedFire, sensorMatchesPath, unfinishedFire
 import { buildOutBlockedLine, buildOutHomeLocation, buildWaitsForPush, earlyStartBrought, HOME_LOCATION_FIELD, homeLocation, workspaceHomeLocation } from "./aidlc-unit-teams.js";
 import { recordHomeLocation, unitPlanApproved } from "./aidlc-state-upgrade.ts";
 import { unitProgressSectionRange } from "./aidlc-unit-landing.ts";
-import { inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
+import { artifactReusedFields, inspectRequiredArtifactInstances } from "./aidlc-artifact-resolution.ts";
 import { aidlcDispatcherInvocation, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, syncFolderClause } from "./aidlc-runtime-paths.ts";
 import { markdownBlocks, projectVisibleMarkdownLines } from "./aidlc-markdown.ts";
 import { newlineOf } from "./aidlc-distribution.ts";
@@ -345,7 +345,7 @@ import {
   questionShows,
   shownAgainFields,
 } from "./aidlc-questions.ts";
-import { codeGenerationPlanWaitsStep, promotableTestingPosture } from "./aidlc-testing-posture.ts";
+import { codeGenerationPlanWaitsStep, parkLifted, promotableTestingPosture } from "./aidlc-testing-posture.ts";
 import {
   askWhoLeads,
   ledFromElsewhere,
@@ -354,6 +354,7 @@ import {
   leadWordFields,
   planHomeAddress,
   recordIntegrationBranch,
+  recordRepoIntegrationBranch,
   recordLeadsOwnStart,
   takePlanNotes,
   unitSkippedFields,
@@ -979,15 +980,19 @@ class StateAuditUnavailableError extends StateCommandError {}
 // made it with a flag beside it that the command cannot take (approvalFindingsField).
 // The message is the agent's next step, not news for the person, so the error
 // JSON marks it and the router hands it to the agent: with the question still
-// open, or, when the person's own choice is on record, to record that choice.
+// open, or, when the person's own choice is on record, to record that choice,
+// or, for a change request with no words yet, to ask for them and end the turn.
 class DecisionNotMadeError extends StateCommandError {
-  constructor(msg: string, readonly personDecided: boolean) {
+  constructor(msg: string, readonly guidance: "question-open" | "person-decided" | "ask-what-changes") {
     super(msg);
   }
 }
 
-function refuseForAgent(msg: string, options: { personDecided?: boolean } = {}): never {
-  throw new DecisionNotMadeError(msg, options.personDecided === true);
+function refuseForAgent(msg: string, options: { personDecided?: boolean; asksWhatChanges?: boolean } = {}): never {
+  throw new DecisionNotMadeError(
+    msg,
+    options.asksWhatChanges === true ? "ask-what-changes" : options.personDecided === true ? "person-decided" : "question-open",
+  );
 }
 
 // A team's blocking check refusing the stage gate the engine settles itself:
@@ -1253,7 +1258,7 @@ export function main(argv: string[]): void {
       exitWithError({
         message: e.message,
         auditMessage: e.message,
-        agentGuidance: e.personDecided ? "person-decided" : "question-open",
+        agentGuidance: e.guidance,
       });
     }
     if (e instanceof BlockingCheckStepError) {
@@ -2813,9 +2818,7 @@ function handleUnpark(_args: string[]): void {
     let content = readStateFile(pd);
     const wasParked = (getField(content, "Parked") ?? "").trim().length > 0;
     // Remove the runtime markers (no-op if absent - unpark is idempotent).
-    content = removeField(content, "Parked");
-    content = removeField(content, "Parked At Stage");
-    content = removeField(content, "Parked By");
+    content = parkLifted(content);
     if (wasParked) {
       const ts = isoTimestamp();
       emitAudit(pd, "WORKFLOW_UNPARKED", {});
@@ -9062,11 +9065,20 @@ function handleReject(args: string[]): void {
   // compares the two.
   const conductorSummary = personsWords !== null && conductorFeedback ? conductorFeedback : undefined;
   if (personsWords !== null) feedback = personsWords;
+  // At the gate, a question box's pick of Request Changes alone says nothing
+  // about what to change: the rejection waits for their words
+  // (changeWaitsForTheirWords), and the refusal below asks for them.
+  const pickOnly = feedbackStatus === "not-applicable" && !autonomousDecision &&
+    boxPickOfRequestChanges(pd, slug, message);
+  // The agent's own flag, read again: from here on `feedback` holds the
+  // person's words, and the reason beside the pick is the agent's alone.
+  const agentReason = getTextFlagValue(args.slice(1), "--feedback") ?? getTextFlagValue(args.slice(1), "--reason");
+  if (changeWaitsForTheirWords(pickOnly, agentReason)) feedback = undefined;
   if (!feedback) {
     refuseForAgent(
       `Refusing to reject "${slug}": Request Changes requires nonblank revision feedback in ` +
-        "--feedback (or --reason through aidlc-orchestrate.ts report). Ask \"What should change?\", " +
-        "end the turn, and pass their answer.",
+        `--feedback (or --reason through aidlc-orchestrate.ts report). ${ASK_WHAT_CHANGES}`,
+      { asksWhatChanges: true },
     );
   }
   if (isNonAnswer(feedback)) {
@@ -9197,7 +9209,7 @@ function handleReject(args: string[]): void {
       new_state: "revising",
       revision_count: revCount,
       timestamp,
-      ...personsFeedbackOutput(personsWords),
+      ...personsFeedbackOutput(pickOnly ? null : personsWords),
     }));
     return;
   }
@@ -9243,9 +9255,36 @@ function handleReject(args: string[]): void {
     new_state: "revising",
     revision_count: revCount,
     timestamp,
-    ...personsFeedbackOutput(personsWords),
+    ...personsFeedbackOutput(pickOnly ? null : personsWords),
   }));
   });
+}
+
+// Whether the one reply of the person's since the gate on this stage (or the
+// message the agent names) is a question box's pick of the Request Changes
+// choice: the box's own reply row, its reply one of the choices that box
+// offered. Host structure, never a typed reply: a reply typed in the chat, or
+// words typed into the box that are not one of its choices, is their reply,
+// and the agent's to read.
+export function boxPickOfRequestChanges(projectDir: string, stage: string, message?: string): boolean {
+  try {
+    const ids = message !== undefined
+      ? [message]
+      : personsGateReply(projectDir, resolveInvokingSessionId(projectDir), stage).replies.map((reply) => reply.id);
+    if (ids.length !== 1) return false;
+    const { mine } = ownShardRows(projectDir);
+    const turn = mine.findLastIndex((row) => row.event === "HUMAN_TURN" && auditBlockField(row.block, "Message Id") === ids[0]);
+    const picks: string[] = [];
+    for (let index = turn + 1; turn !== -1 && index < mine.length && mine[index].event !== "HUMAN_TURN"; index++) {
+      if (mine[index].event !== "QUESTION_REPLIED") continue;
+      const options = JSON.parse(auditBlockField(mine[index].block, "Options") ?? "[]") as string[];
+      const picked = options.indexOf(auditBlockField(mine[index].block, "Reply") ?? "");
+      picks.push(picked === -1 ? "" : stripRecommendedDecorator(options[picked]));
+    }
+    return picks.length === 1 && picks[0] === APPROVAL_GATE_CHOICES[1];
+  } catch {
+    return false;
+  }
 }
 
 // reject's JSON says when the feedback is the person's recorded words, so
@@ -10026,17 +10065,22 @@ export function practicesRulesToAdd(
 // practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none):
 // what the agent read in that layer's Way of Working words, the branch the work
 // merges into or that they name none, recorded where team work reads it
-// (recordIntegrationBranch, aidlc-unit.ts). Rides no event: a branch is the
-// team's own words as one exact line, and git keeps the file.
+// (recordIntegrationBranch, aidlc-unit.ts). With --repo <repo> --branch <name>:
+// the branch that repo's Units start from and are merged back into, as the lead
+// named it (recordRepoIntegrationBranch). Rides no event: a branch is the team's
+// own words as one exact line, and git keeps the file.
 function handlePracticesBranch(args: string[]): void {
   const none = args.includes("--none");
   const flags = parseFlags(args.filter((arg) => arg !== "--none"));
-  if (!flags.file || none === (flags.branch !== undefined)) {
-    error("Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none)");
-  }
-  let recorded: ReturnType<typeof recordIntegrationBranch>;
+  const usage = "Usage: aidlc-state.ts practices-branch --file <project.md|team.md|org.md> (--branch <name> | --none) " +
+    "| practices-branch --file <project.md|team.md|org.md> --repo <repo> --branch <name>";
+  if (!flags.file || none === (flags.branch !== undefined) || (flags.repo !== undefined && none)) error(usage);
+  let recorded: ReturnType<typeof recordIntegrationBranch> | ReturnType<typeof recordRepoIntegrationBranch>;
   try {
-    recorded = recordIntegrationBranch(resolveProjectDir(projectDir), flags.file, none ? null : flags.branch);
+    const pd = resolveProjectDir(projectDir);
+    recorded = flags.repo !== undefined
+      ? recordRepoIntegrationBranch(pd, flags.file, flags.repo, flags.branch!)
+      : recordIntegrationBranch(pd, flags.file, none ? null : flags.branch);
   } catch (e) {
     error(errorMessage(e));
   }
@@ -10417,33 +10461,9 @@ function handleReuseArtifact(args: string[]): void {
   }
 
   try {
-    const fields: Record<string, string> = {
-      Stage: slug,
-      Decision: decision,
-      Artifacts: artifacts,
-    };
-    if (repo) fields.Repo = repo;
-    if (singleRun) fields.Workflow = `single-stage:${slug}`;
-    // Keep records what it keeps under the current summary confirmation, so
-    // the kept documents need no save the host may not record. Anything it
-    // cannot read leaves the row as it was.
-    if (decision === "keep") {
-      if (unitFlag) fields.Unit = unitFlag;
-      try {
-        const kept = keptSummaryOutputs(pd, stage, {
-          stateContent: readStateFile(pd),
-          ...(unitFlag ? { unit: unitFlag } : {}),
-          ...(singleRun ? { single: true } : {}),
-        });
-        if (kept !== null && kept.outputs.length > 0) {
-          fields[SUMMARY_AUTHORIZATION_FIELD] = kept.authorization;
-          fields[KEPT_OUTPUTS_FIELD] = kept.outputs.join("; ");
-        }
-      } catch {
-        // The row records the pick as before.
-      }
-    }
-    emitAudit(pd, "ARTIFACT_REUSED", fields);
+    emitAudit(pd, "ARTIFACT_REUSED", artifactReusedFields(pd, stage, {
+      decision, artifacts, ...(unitFlag ? { unit: unitFlag } : {}), ...(repo ? { repo } : {}), single: singleRun,
+    }));
   } catch (e) {
     error(`Audit emission failed: ${errorMessage(e)}`);
   }

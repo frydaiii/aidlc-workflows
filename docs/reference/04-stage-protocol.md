@@ -35,7 +35,8 @@ conductor based on workflow context:
 | `stage-protocol-reviewer-repair.md` | The adversarial NOT-READY loop and the strict stale-receipt recovery | When `directive.protocol_modules` lists `reviewer-repair`: an adversarial review, Guard Policy `strict`, a checkpoint re-check, and every invoke-swarm |
 | `stage-protocol-ensemble.md` | Ensemble topology and subagent returns | For subagent, pipeline, mob, or support-agent stages |
 | `stage-protocol-collaborators.md` | Contribution files, mob rounds, and objection triage | When `directive.protocol_modules` lists `collaborators`: a stage that dispatches support agents |
-| `stage-protocol-construction.md` | Construction routing, policy changes, the autonomy choice, halt-and-ask, the shipped per-unit walk, receipts, team-owned Units, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-construction.md` | Construction routing, policy changes, halt-and-ask, team Unit claims, and Grouped Plan Approval | On the first Construction directive of the session and every invoke-swarm |
+| `stage-protocol-units.md` | Unit and skeleton checkpoints, the autonomy choice, the per-Unit walk, receipts, team-owned Unit gates, and pinned merge-back | When `directive.protocol_modules` lists `units`: every Construction step of work with Units and every invoke-swarm |
 | `stage-protocol-checkpoint.md` | Unit and skeleton checkpoint verification and approval, and the verification command every checkpoint uses | When `directive.protocol_modules` lists `checkpoint`: a checkpoint step and every invoke-swarm |
 | `stage-protocol-loopback.md` | Build-and-Test failure loop-back | When `directive.protocol_modules` lists `loopback`: every Code Generation and Build and Test step and every invoke-swarm |
 | `stage-protocol-wave.md` | Per-unit batch waves | When `directive.protocol_modules` lists `wave`: a step that carries `directive.wave` |
@@ -63,10 +64,10 @@ The conductor's Routing section defines the loading rules:
   `ensemble`; the fallback trigger is a dispatched topology or support agents.
 - **`stage-protocol-construction.md`**: load on the first Construction
   directive of the session and every invoke-swarm.
-- **`stage-protocol-checkpoint.md`**, **`stage-protocol-loopback.md`**,
-  **`stage-protocol-wave.md`**, and **`stage-protocol-collaborators.md`**: load
-  when `protocol_modules` names `checkpoint`, `loopback`, `wave`, or
-  `collaborators`. The engine names each only on the steps that take that
+- **`stage-protocol-units.md`**, **`stage-protocol-checkpoint.md`**,
+  **`stage-protocol-loopback.md`**, **`stage-protocol-wave.md`**, and
+  **`stage-protocol-collaborators.md`**: load when `protocol_modules` names
+  `units`, `checkpoint`, `loopback`, `wave`, or `collaborators`. The engine names each only on the steps that take that
   branch, so the other steps never read them.
 - **`stage-protocol-summary.md`** and **`stage-protocol-sensors.md`**: load when
   `protocol_modules` names `summary` or `sensors`, which the engine does while
@@ -448,7 +449,7 @@ confirmation is from an earlier attempt and the summary has not been asked in
 this one (`clearEarlierAttemptSummaryAnswer`, before the step is emitted, never
 under the Stop hook's probe), so the conductor asks it once; every other answer
 is kept as written. A Keep at Artifact Re-use after that confirmation records the kept
-documents under it (`reuse-artifact`), so they need no save to descend from it.
+documents under it (`log answer` at the question, or `reuse-artifact`), so they need no save to descend from it.
 
 **Step 2: How the person answers.** The engine resolves the stage's answer
 mode (`resolveStageAnswerMode`: `mode`, `ask`, `reused_from`, `notice`), and the
@@ -1331,7 +1332,9 @@ change. See
    it fails to reach, not the default). An `advisory` review keeps the
    evidence-grounding rule but is a single normal-flow decision-support pass: findings are
    ranked by severity for the human at the gate, with no repair loop behind
-   them. Either way the reviewer reads the definition, Q&A, and artifacts, runs
+   them. Under Guard Policy `relaxed` or `off` the agent first fixes the points
+   its own knowledge settles and has them re-checked once, as the one recovery
+   pass; that verdict is final. Either way the reviewer reads the definition, Q&A, and artifacts, runs
    any listed validation tools, and writes exactly ONE file: its review, at the
    `reviewFile` path. The review contains one matching Verdict and Reviewer
    line and one Iteration line (the request's round is the one recorded), a
@@ -1441,13 +1444,15 @@ change. See
    Unit's applicable required outputs must exist. The recorded receipt is terminal
    whenever no further review pass follows it: do not write reviewed output
    documents before the gate. Fixes happen inside the iteration loop or after
-   the recorded lifecycle remedy reopens revision, with one exception: under
-   Guard Policy `relaxed` or `off`, a change the person asks for after the
+   the recorded lifecycle remedy reopens revision, with two exceptions under
+   Guard Policy `relaxed` or `off`: a change the person asks for after the
    verdict is made directly, with no Request Changes round and no new review,
-   and the gate shows it as changed. Summary-owned questions follow the
+   and the gate shows it as changed; and the agent's own points, fixed before
+   the gate and re-checked once. Summary-owned questions follow the
    separate boundary above.
    Suggestions riding on a verdict are quoted at the gate for the human, not
-   applied. If a final review already exists and the document genuinely needs
+   applied, except the agent's own points under `relaxed` or `off`, fixed before
+   the gate and re-checked once. If a final review already exists and the document genuinely needs
    changes, Request Changes can be recorded while the stage is active or
    awaiting approval; `[R]` restarts through `/aidlc --stage <slug>`, and `[x]`
    requires restoring the reviewed source state or jumping back to redo it.
@@ -1556,8 +1561,8 @@ Ritual handles this, not a separate guardrail-emission flow.
 When `directive.protocol_modules` lists `learnings`, the step sits between the completion message and the approval gate, and asks the person something only when they corrected the agent in that stage (asked for changes at its gate, or corrected it in their own words) in a way that would hold next time; with no correction it asks nothing and the gate follows the completion message. Bootstrap stages keep only a diary; isolated `single: true` runs keep no diary or step; per-unit `gate: false` iterations defer the step to the final stage gate, except team-owned unit-major gates run it at each emitted Unit gate. After a Request Changes, the change asked for is asked about before the revised gate. With the module absent, keep no diary, ask no learning question, and go directly to the approval gate. The enabled step is:
 
 1. **Diary**: the agent maintains a per-stage `memory.md` (Interpretations /
-   Deviations / Tradeoffs / Open questions) as it works. A Unit's turn tags its
-   entries `[unit <name>]` after the timestamp. The diary is the stage's
+   Deviations / Tradeoffs / Open questions) as it works; a stage that runs once
+   per Unit keeps one per Unit, at `<record>/construction/<unit>/<stage>/memory.md`. The diary is the stage's
    record; nothing in it is offered to the person.
 2. **Surface**: `aidlc-learnings.ts surface --slug <slug> --correction
    '<their change>'` (or `--correction-file`) prints, for each correction the agent read in the

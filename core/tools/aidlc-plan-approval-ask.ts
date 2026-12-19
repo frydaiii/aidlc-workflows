@@ -125,6 +125,8 @@ import {
   stepNextCommand,
   testingContractDefectMessage,
   usableTestingContract,
+  parkedByThePerson,
+  parkLifted,
   type CodeGenerationApprovalUse,
   type CodeGenerationIssuance,
   type PlanApprovalPickerQuestion,
@@ -1167,7 +1169,7 @@ export function gateBoxAsked(projectDir: string, toolInput: unknown, session: un
 // reader matches (the code plan question, an engine ask, a logged decision):
 // the line of what the stage produced (`produced`, read for a box that asks the
 // gate, gateBoxAsked) unless the agent's question holds it, then, on the
-// interactive CLI, the chat's kept lines and a marked line kept for the reply
+// interactive CLI, the chat's kept lines and the lines kept for the reply
 // (markedLinesMessage), which the answer takes.
 function gateNoticeLines(
   projectDir: string,
@@ -1273,8 +1275,9 @@ export function gateNoticeBoxShown(projectDir: string, payload: string): void {
 // line to the person: taken off the chat's waiting lines first, so they are
 // shown once and no step hands them out. The shell hook shows the ordinary ones
 // (a move forward's) under the call that made them; one kept for the reply (a
-// landing settled by hand) waits for the gate's box or for the Stop hook on a
-// stop that ends the turn (`reply`), as the person may be away until then.
+// landing settled by hand, a plan closed) waits for the call that ends the turn
+// in a question (showReplyLinesWithThisCall), the gate's box, or the Stop hook on
+// a stop that ends the turn (`reply`), as the person may be away until then.
 // Finished work still owes its lines, so only a chat that has not joined this
 // work stands aside. Null when there are none or they could not be taken; they
 // wait for the next call.
@@ -2010,13 +2013,20 @@ function recordPlanApprovalSkipped(projectDir: string, unit: string | null, sett
 // The engine's open Plan Approval question. `answered`: also while some (or,
 // with "all", every) target already has an answer, for keeping replies to a
 // grouped question and for the agent's record of a choice already recorded.
+// `underTheirPark`: also the question a park the person asked for stands
+// over, when no other step is on record: the park's fields bind the step to
+// the state, and lifting them (as the unpark does) makes it the open step
+// again, so what they type meanwhile is their reply to it (`parked` then).
 function currentPlanApprovalAsk(
   projectDir: string,
   answered: "none" | "some" | "all" = "none",
-): { marker: ActiveDirectiveMarker; record: PlanApprovalAskRecord } | null {
+  underTheirPark = false,
+): { marker: ActiveDirectiveMarker; record: PlanApprovalAskRecord; parked: boolean } | null {
   const state = runStateContent(projectDir);
   if (state === null) return null;
-  const marker = readActiveDirectiveMarker(projectDir, state);
+  const standing = readActiveDirectiveMarker(projectDir, state);
+  const parked = standing === null && underTheirPark && parkedByThePerson(state);
+  const marker = parked ? readActiveDirectiveMarker(projectDir, parkLifted(state)) : standing;
   if (marker?.version !== 2 || marker.kind !== "ask" || marker.ask_type !== PLAN_APPROVAL_ASK_TYPE) return null;
   const record = readPlanApprovalAsk(projectDir, marker.intent_uuid ?? "bare-space");
   if (record === null) return null;
@@ -2029,7 +2039,7 @@ function currentPlanApprovalAsk(
     : marker.units?.length ? marker.units : [null];
   const same = record.targets.length === markerUnits.length &&
     record.targets.every((target) => markerUnits.includes(target.unit));
-  return same ? { marker, record } : null;
+  return same ? { marker, record, parked } : null;
 }
 
 // A question shown fresh: its answer and what was said since both start here.
@@ -2399,11 +2409,13 @@ export function planApprovalTakesReplies(projectDir: string): boolean {
 
 /**
  * The human-turn hook's part while the engine's Plan Approval question is
- * open: keep the person's message, for the conductor to read and record the
- * choice it makes. A pick in a question box that offered this question's
- * choices is the host's own structure and is recorded now. True when the
- * question kept the reply; false when no question is open or a picker carried
- * no answer to this one.
+ * open, or while a park the person asked for stands over it: keep the person's
+ * message, for the conductor to read and record the choice it makes. A pick in
+ * a question box that offered this question's choices is the host's own
+ * structure and is recorded now, except under their park, where only their
+ * words are kept until the work is picked up. True when the question kept the
+ * reply; false when no question is open or a picker carried no answer to this
+ * one.
  */
 export function notePlanApprovalAskReply(
   projectDir: string,
@@ -2413,7 +2425,7 @@ export function notePlanApprovalAskReply(
   messageId?: string,
 ): boolean {
   return withAuditLock(projectDir, () => {
-    const open = currentPlanApprovalAsk(projectDir, "all");
+    const open = currentPlanApprovalAsk(projectDir, "all", true);
     if (open === null || !keepsReplies(open.record)) return false;
     const { record } = open;
     const asked = picker === undefined ? text : pickerReplyToThisQuestion(picker, record, text);
@@ -2435,7 +2447,7 @@ export function notePlanApprovalAskReply(
       : pick === 1 && record.targets.length === 1 ? "request-changes"
       : pick === 2 ? "edit"
       : null;
-    if (choice !== null && record.mode !== "editing") {
+    if (choice !== null && record.mode !== "editing" && !open.parked) {
       try {
         recordPlanApprovalAnswer(projectDir, session, { choice, exactPick: true });
       } catch {

@@ -2,10 +2,12 @@ import { DEFAULT_SUBPROCESS_TIMEOUT_MS, LONG_SUBPROCESS_TIMEOUT_MS } from "./aid
 import { projectDirFlag, settleClaudeTurnsFirst } from "./aidlc-claude-turn-pending.ts";
 import {
   answersEngineAsk,
+  composerPlanSeen,
   hasStoredMessages,
   proveMessage,
   requestMessageLead,
   requestMessageStep,
+  skipReasonWithTheirWords,
   type StoredMessage,
 } from "./aidlc-message-store.ts";
 import { aidlcEntryWords } from "./aidlc-reply-reader.ts";
@@ -38,12 +40,13 @@ import {
   extname,
   isAbsolute,
   join,
+  parse,
   relative,
   resolve,
   sep,
 } from "node:path";
 import { pathToFileURL } from "node:url";
-import { QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
+import { describedOnApproval, QUESTION_UNAVAILABLE, readQuestion, retireRequest, startedRequestFor } from "./aidlc-question-store.ts";
 import { sayWritesBeforePick } from "./aidlc-before-pick.ts";
 import { planApprovalAskState } from "./aidlc-plan-approval-ask.ts";
 import { shownSubagentInflightPath } from "./aidlc-subagent-inflight.ts";
@@ -129,6 +132,7 @@ import {
   saveComposedScope,
   memoryDirFor,
   planChangeStarvation,
+  projectTypeIsPlans,
   recompileForRuleFiles,
   ruleFilesNotHanded,
   selectionDroppedOrderingEdges,
@@ -460,6 +464,7 @@ import {
   mintIntentRecord,
   selectIntentForSession,
   resolveWorkflowSelection,
+  selectedRecordIsFinished,
   intentUuidForSelection,
   readStateFile,
   keepActiveDirectiveOverSettingWrite,
@@ -587,6 +592,7 @@ import {
   replaceWithStaged,
   sameDirectory,
   splitKiroCommandArgs,
+  asksForHelp,
 } from "./aidlc-lib.ts";
 import { CLAIM_REF_FOLDERS, CLAIM_REGISTRY_CACHE_FILE, claimHere } from "./aidlc-unit-holders.ts";
 import {
@@ -847,8 +853,9 @@ let errorSelection: { intent?: string; space?: string } = {};
 // outside the workspace is kept for the reply (forReply), so every AI-DLC step
 // the agent speaks from in that turn carries it, a decision log included, and
 // the reply the turn ends on says it once, with no age limit; the agent may not
-// pass the command's own output on. With no chat it is printed after the add's
-// line.
+// pass the command's own output on. On Claude Code's interactive CLI a hook shows
+// it instead (showReplyLinesWithThisCall). With no chat it is printed after the
+// add's line.
 let stagingLeftChat: string | null = null;
 
 function stagingLeftToSay(projectDir: string): string[] {
@@ -1116,6 +1123,71 @@ export function renderHelpText(): string {
 
 function handleHelp(): void {
   process.stdout.write(`${renderHelpText()}\n`);
+}
+
+// The flags of each verb that answers `<verb> --help`, phrased as the command
+// the agent runs. The handlers' own refusals print the same line, so a verb's
+// flags are written once.
+const UTILITY_VERB_USAGE: Record<string, { route: string; flags: string; about: string }> = {
+  detect: {
+    route: "workspace detect",
+    flags: "[--json]",
+    about: "Prints the project type, languages, frameworks, build system, and where scope data is read. Read-only.",
+  },
+  reclassify: {
+    route: "workspace reclassify",
+    flags: "--project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]",
+    about: "Records the project type the person said. Required: --project-type.",
+  },
+  "codekb-path": {
+    route: "workspace codekb",
+    flags: "[--repo <name>] [--json]",
+    about: "Prints the repo's codekb folder; with --json also the record, intent, staging folder, and staged files. Read-only.",
+  },
+  "codekb-scope-diff": {
+    route: "workspace codekb-scope-diff",
+    flags: "[--repo <name>] [--json] [--mint --paths <path,...> | --check <file> | --compare <file>]",
+    about: "With no mode, compares the stored codekb scan with the source now. --mint prints a fingerprint for the paths; " +
+      "--check checks a timestamp file written for publication; --compare compares a scope draft with the stored scan, then removes the draft.",
+  },
+  "codekb-snapshot": {
+    route: "workspace codekb-snapshot",
+    flags: "--paths <path,...> [--repo <name>] [--json]",
+    about: "Takes the store generation and source fingerprint a scan is built from, right before scanning. Required: --paths.",
+  },
+  "codekb-publish": {
+    route: "workspace codekb-publish",
+    flags: "--expect-store <generation> --expect-source <fingerprint> --paths <path,...> --staged <dir> [--repo <name>] [--json]",
+    about: "Publishes the staged scan into the codekb store. Required: --expect-store and --expect-source from codekb-snapshot, " +
+      "--staged containing the candidate files, and --paths covering every analyzed path.",
+  },
+  "project-description": {
+    route: "workspace project-description",
+    flags: "",
+    about: "Prints the project description the work was started with, as JSON. Read-only.",
+  },
+  "document-input": {
+    route: "workspace document-input",
+    flags: "[--onboard] [--include-ignored]",
+    about: "Reads the one file named in the record's document input request. --onboard copies a PDF or Word file into the knowledge base.",
+  },
+  recompose: {
+    route: "recompose",
+    flags: "[--skip <slug,...>] [--add <slug,...>] " +
+      "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
+      "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Changes which stages run, and the settings approved with them. Pass at least one --skip or --add. Repeat either flag to list more stages.",
+  },
+  "scope-save": {
+    route: "scope save",
+    flags: "--name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]",
+    about: "Saves the work's plan as a named scope. Required: --name.",
+  },
+};
+
+function utilityVerbUsage(verb: keyof typeof UTILITY_VERB_USAGE): string {
+  const { route, flags, about } = UTILITY_VERB_USAGE[verb];
+  return `Usage: ${aidlcDispatcherInvocation(route)}${flags === "" ? "" : ` ${flags}`}\n  ${about}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -4058,6 +4130,20 @@ export function firingHooksLastFired(projectDir: string, now = Date.now()): stri
 // A hook failure this recent is a doctor warning; an older one is history.
 const HOOK_FAILURE_RECENT_MS = 24 * 60 * 60 * 1000;
 
+// The reasons `emit` (aidlc-orchestrate.ts) records under active-directive when a
+// step it worked out is set aside, not handed to the agent. Doctor reads each such
+// line as one time a step was not passed on, so these words are written only
+// there: a branch that hands the step over later must not write them. Every
+// release since each was added writes the same words, so an older record reads
+// the same.
+export const STEP_NOT_PASSED_REASONS = {
+  overtakenNext: "tracked fresh next attempt was superseded before publication",
+  overtakenContinue: "tracked continue attempt was superseded before publication",
+  resumeWaits: "fresh next arrived while the resume question waits",
+} as const;
+
+const STEP_NOT_PASSED_WORDS: ReadonlySet<string> = new Set(Object.values(STEP_NOT_PASSED_REASONS));
+
 // Before the Stop hook wrote its normal waits and its interactive
 // recursion-guard release to continue-workflow.trace it wrote them to its
 // .drops file, each carrying one of these fixed fragments, which none of its
@@ -4126,6 +4212,62 @@ function hookDropEntry(hook: string, lines: readonly string[]): string {
     .slice(0, 3)
     .map(([reason, { count }]) => `${count}x "${reason}"`);
   return `${hook} x${lines.length} (last ${lastTs})${top.length > 0 ? `, top reasons: ${top.join(", ")}` : ""}`;
+}
+
+// A step line has a whole time and one of the fixed reasons, exactly; a torn
+// line stays with the hook rows, which already name one.
+function stepNotPassedLine(line: string): boolean {
+  return Number.isFinite(hookDropStamp(line)) &&
+    STEP_NOT_PASSED_WORDS.has(line.split("\t").slice(1).join(" ").trim());
+}
+
+// The row for steps `emit` worked out and set aside. The record holds when and
+// which fixed reason, never the cause, so the row says what can cause it; a
+// line is one time, and a retry of the same step is another. The file is named
+// for deleting only when it holds no other line, which the hook rows send the
+// person to read.
+function stepsNotPassedRow(lines: readonly string[], file: string, shared: boolean, sinceMs: number): DoctorCheck {
+  const times = (count: number): string => `${count} time${count === 1 ? "" : "s"}`;
+  const latest = Math.max(...lines.map(hookDropStamp));
+  const when = `${new Date(latest).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  const inDay = lines.filter((line) => hookDropStamp(line) >= sinceMs).length;
+  const head = "Steps not passed to the agent: ";
+  if (inDay === 0) {
+    return { pass: true, label: `${head}none in the last day (${times(lines.length)} earlier, the latest at ${when}; nothing to do)` };
+  }
+  const waited = lines.filter((line) =>
+    line.split("\t").slice(1).join(" ").trim() === STEP_NOT_PASSED_REASONS.resumeWaits
+  ).length;
+  const overtaken = lines.length - waited;
+  const canCause =
+    "can happen when working out a step takes longer than GitHub Copilot will wait, so GitHub Copilot stops waiting before the step is ready, " +
+    "or when the chat moves on first (for example you send a new message, or GitHub Copilot compacts a long chat).";
+  const typeContinue = "type continue in the chat you are working in, and let it answer before you send anything else.";
+  const gitWarning =
+    "look in this report for a Git start time warning: if there is one, this machine is slow to start git, which makes steps take longer, and that warning says what to do.";
+  const earlierChat = "an earlier GitHub Copilot chat had asked you how to pick the work back up and that was not settled yet";
+  const closing = shared
+    ? "This warning goes away by itself a day after the latest one."
+    : `This warning goes away by itself a day after the latest one, or sooner if you delete ${file}.`;
+  const fix = waited === 0
+    ? "Each time, AI-DLC had worked out the next step, but by the time it was ready it could not be passed on any more, so it was set aside. " +
+      `That ${canCause} If the work carried on afterwards, there is nothing to do. If it stopped, ${typeContinue} ` +
+      `If it happens again after that, ${gitWarning} ${closing}`
+    : overtaken === 0
+    ? `Each time, AI-DLC had worked out the next step, but ${earlierChat}, so the step was held back. ` +
+      "If that chat is still open and still asking, answer it there. If you cannot find it, type /aidlc --resume in the chat you are working in. " +
+      closing
+    : `Each time, AI-DLC had worked out the next step and did not pass it on. Of the ${lines.length} in all: ` +
+      `${times(overtaken)} it could not be passed on any more by the time it was ready; ${times(waited)} ${earlierChat}. ` +
+      `The first ${canCause} ` +
+      "If the earlier chat is still open and still asking, answer it there first (if you cannot find it, type /aidlc --resume in the chat you are working in). " +
+      `Then, if the work has stopped, ${typeContinue} If steps still cannot be passed on after that, ${gitWarning} ${closing}`;
+  return {
+    pass: false,
+    severity: "warn",
+    label: `${head}${times(inDay)} in the last day${inDay === lines.length ? "" : ` (${lines.length} in all)`}, the latest at ${when}`,
+    fix,
+  };
 }
 
 function harnessTreeProduct(tree: ProjectHarness): string | undefined {
@@ -6038,8 +6180,10 @@ export async function collectDoctorReport(
   // a recent failure, so the person who runs doctor because
   // something went wrong today sees it without --verbose; it clears itself a
   // day later or when the file is deleted. A hook's normal decisions are in its
-  // .trace file, never counted.
+  // .trace file, never counted. Steps `emit` set aside (STEP_NOT_PASSED_REASONS)
+  // are not a hook's failures: they are counted apart, in a row of their own.
   const advisoryEntries: string[] = [];
+  let stepsNotPassed: { lines: string[]; file: string; shared: boolean } | null = null;
   const recentEntries: string[] = [];
   const recentFiles: string[] = [];
   const recentSinceMs = Date.now() - HOOK_FAILURE_RECENT_MS;
@@ -6050,9 +6194,12 @@ export async function collectDoctorReport(
       for (const f of dropFiles) {
         try {
           const hook = f.replace(".drops", "");
-          const lines = readFileSync(join(healthDir, f), "utf-8")
+          const read = readFileSync(join(healthDir, f), "utf-8")
             .split("\n")
             .filter((l) => l.trim().length > 0 && !legacyStopHookTraceLine(hook, l));
+          const steps = hook === "active-directive" ? read.filter(stepNotPassedLine) : [];
+          const lines = steps.length > 0 ? read.filter((l) => !stepNotPassedLine(l)) : read;
+          if (steps.length > 0) stepsNotPassed = { lines: steps, file: join(healthDir, f), shared: lines.length > 0 };
           if (lines.length === 0) continue;
           const reasons = lines.map((l) => l.split("\t").slice(1).join(" "));
           const degraded = reasons.filter((r) => r.includes("[degraded]"));
@@ -6113,6 +6260,9 @@ export async function collectDoctorReport(
         `${recentFiles.join(", ")} for every line and fix the cause; this warning clears 24 hours ` +
         `after the latest failure, or when you delete ${recentFiles.length === 1 ? "the file" : "the files"}`,
     });
+  }
+  if (stepsNotPassed) {
+    results.push(stepsNotPassedRow(stepsNotPassed.lines, stepsNotPassed.file, stepsNotPassed.shared, recentSinceMs));
   }
 
   // 6c. Workspace source boundary. Plan Approval binds a plan to the source
@@ -7653,12 +7803,12 @@ export async function collectDoctorReport(
   // Manifest ids are bare ("required-sections"); a rule's pairing value is
   // aidlc-prefixed — strip "aidlc-" before matching (milestone-7b-frozen join).
   //
-  // Emits GUARDRAIL_LOADED once per doctor run — but ONLY when an audit trail
-  // already exists (cold-safe, see auditExists below); appendAuditEntry
+  // Emits GUARDRAIL_LOADED once per doctor run, but ONLY under the receipt
+  // gate (cold-safe, see writesReceipts below); appendAuditEntry
   // self-creates the audit shard/dir, so an unconditional emit on a pristine
   // project would create a record as a side effect, making --doctor NOT
   // read-only. Doctor runs on a fresh checkout before any workflow is created, so
-  // it must create nothing. On a project with a created intent the emit goes
+  // it must create nothing. Under the gate the emit goes
   // through appendDoctorReceipt (a busy lock skips it; a real write failure
   // still propagates).
   let pairedRuleCount: number | null = null;
@@ -7799,13 +7949,17 @@ export async function collectDoctorReport(
   results.push(...extraChecks);
   const reportResults = collapseLegacyPolicyChecks(results);
 
-  // Cold-safe gate: only emit audit when an audit trail already exists. On a
-  // pristine project (no audit shard / flat audit.md) doctor prints its health
-  // report and creates NOTHING — it stays a pure read-only diagnostic. On an
-  // initialized project both GUARDRAIL_LOADED and HEALTH_CHECKED emit as before.
-  const auditExists = auditShards(projectDir).length > 0;
+  // The receipt gate. Cold-safe: only emit audit when an audit trail already
+  // exists, so on a pristine project (no audit shard) doctor prints its health
+  // report and creates nothing. And finished work's record stays as the work
+  // left it: on Completed or Archived work with no stage run of its own open,
+  // the test every hook that writes into the record reads, doctor still reports
+  // and writes neither row. doctorSelection is the same resolution the append
+  // makes, so the test reads the record the rows would land in.
+  const writesReceipts =
+    auditShards(projectDir).length > 0 && !selectedRecordIsFinished(projectDir, doctorSelection);
 
-  if (auditExists && pairedRuleCount !== null) {
+  if (writesReceipts && pairedRuleCount !== null) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("GUARDRAIL_LOADED", {
       Scope: "all",
       Path: `${harnessDir()}/${rulesSubdir()}/`,
@@ -7826,10 +7980,8 @@ export async function collectDoctorReport(
     }
   }
 
-  // Audit only if audit.md already existed when doctor started (cold-safe —
-  // see auditExists above). A pristine project gets the stdout report and no
-  // file side effects; an initialized project records HEALTH_CHECKED as before.
-  if (auditExists) {
+  // HEALTH_CHECKED under the same receipt gate (writesReceipts above).
+  if (writesReceipts) {
     appendDoctorReceipt(projectDir, () => appendAuditEntryUnlocked("HEALTH_CHECKED", {
       Request: `/aidlc --doctor`,
       Details: `${passed} passed, ${failed} failed`,
@@ -7884,6 +8036,8 @@ const SUBMODULE_INIT_REMEDY = "git submodule update --init --recursive";
 export { PROJECT_TYPE_SOURCE_FIELD, PROJECT_TYPE_SOURCE_HOME };
 export const PROJECT_TYPE_SOURCE_SCAN = "workspace scan";
 export const PROJECT_TYPE_SOURCE_PERSON = "you";
+// A type the plan the person approved carries over the scan's (projectTypeIsPlans).
+export const PROJECT_TYPE_SOURCE_PLAN = "the plan you approved";
 
 export { declaredProjectType };
 
@@ -8637,13 +8791,16 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   // The requests this creation answers: its own and the one it was composed
   // from (a report-only or task-less composition), for the composer's scores.
   const answers: string[] = [];
+  let session: string | undefined;
+  let described = false;
   if (questionId !== undefined) {
-    const session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
+    session = resolveWorkflowSelection(projectDir, { space: flags.space }).sessionId ?? undefined;
     if (answerAlreadyStarted(projectDir, questionId, session)) return;
     const question = readQuestion(projectDir, questionId);
     if (!question) die(QUESTION_UNAVAILABLE);
     answers.push(questionId, ...(question.composedFrom ? [question.composedFrom] : []));
     flags.arguments = question.text;
+    described = describedOnApproval(projectDir, question);
     flags.scope ||= question.proposedScope;
     // Depth, test strategy and review the person set in this chat before any
     // work existed, kept by the setter for the request this creation answers
@@ -8675,6 +8832,13 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       `Unknown scope: "${scope}". Valid scopes: ${[...validScopes()].join(", ")}.`
     );
   }
+  // The Request the work's first rows record. A Unit's build a take starts
+  // records the take's own request (the person's words of it, or that the take
+  // started it), and a plan composed with no request of theirs records the
+  // description the agent wrote for it as the plan's: never a /aidlc line nobody
+  // typed.
+  const startRequest = flags["take-request"] ??
+    (described ? `From the plan you approved: ${flags.arguments}` : `/aidlc ${flags.arguments || scope}`);
 
   const depthOverride = flags.depth;
   if (depthOverride && !Object.hasOwn(VALID_DEPTHS, depthOverride.toLowerCase())) {
@@ -8738,6 +8902,10 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
   if (plannedStages.errors.length > 0) {
     die(`intent-create refused: ${plannedStages.errors.join(" ")}`);
   }
+  // A typed type the approved plan carries is the plan's, not the person's
+  // word; read before WORKFLOW_STARTED spends the composer's record.
+  const typeIsPlans = questionId !== undefined &&
+    projectTypeIsPlans(projectDir, answers, scope, flags["project-type"], planChanges, composerPlanSeen(projectDir, session ?? null));
   // The creation target. An explicit --space is the one selector creation takes:
   // the intent is created under that space, that space's memory layers govern
   // its Change Control, and the refusal rows land under that space (main seeds
@@ -8995,7 +9163,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       // the workspace was migrated into this intent (lands in the migrated
       // intent's audit shard — the cursor points there now). No state rebuild.
       appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-        Request: `/aidlc ${flags.arguments || scope}`,
+        Request: startRequest,
         Scope: scope,
         Details: `Migrated flat aidlc-docs/ into ${migration.intentDirName}`,
         ...(reviewOverride !== undefined
@@ -9128,10 +9296,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
     // audit alone. Lands in the created intent's audit (relocated from --init).
     appendAuditEvent(projectDir, "WORKFLOW_STARTED", {
       Scope: scope,
-      // A Unit's build a take starts records the take's own request (the
-      // person's words of it, or that the take started it), never a /aidlc
-      // line nobody typed.
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       ...startRecord,
       ...(reviewOverride !== undefined
         ? {
@@ -9197,7 +9362,7 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
 
     const phaseDirDetail = `${runningPhases.size} in-scope phase dirs + verification/ + space-level knowledge/ ensured`;
     appendAuditEvent(projectDir, "WORKSPACE_SCAFFOLDED", {
-      Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+      Request: startRequest,
       Details: `${phaseDirDetail} (shell shipped by SEED)`,
     }, created.dirName, created.space);
     appendAuditEvent(projectDir, "STAGE_COMPLETED", {
@@ -9218,6 +9383,8 @@ function handleIntentCreate(projectDir: string, flags: Record<string, string>): 
       ceremonySetByPerson,
       composedPlan ? plannedStages.stages : null,
       startRecord,
+      typeIsPlans,
+      startRequest,
     );
     // The checks the person turned off for this work start off, set by them;
     // one they typed on starts on.
@@ -9299,6 +9466,10 @@ function handleIntentCreateStateBuild(
   composedPlan: Record<string, "EXECUTE" | "SKIP"> | null,
   // What the work started from (WORKFLOW_STARTED's Source Baseline).
   startRecord: Record<string, string>,
+  // The typed type is the approved plan's (projectTypeIsPlans).
+  typeIsPlans: boolean,
+  // The Request of the work's first rows (handleIntentCreate).
+  startRequest: string,
 ): void {
   const depthOverride = flags.depth;
   const testStrategyOverride = flags["test-strategy"];
@@ -9310,10 +9481,13 @@ function handleIntentCreateStateBuild(
   }, createdDir, createdSpace);
 
   const scan = detectWorkspace(projectDir);
-  // The person's word decides the type; the scan still fills in the stack.
+  // A typed type decides the type, the person's word or the plan they
+  // approved; the scan still fills in the stack.
   const declaredType = declaredProjectType(flags["project-type"]);
   const projectType = declaredType ?? scan.projectType;
-  const projectTypeSource = declaredType ? PROJECT_TYPE_SOURCE_PERSON : PROJECT_TYPE_SOURCE_SCAN;
+  const projectTypeSource = !declaredType
+    ? PROJECT_TYPE_SOURCE_SCAN
+    : typeIsPlans ? PROJECT_TYPE_SOURCE_PLAN : PROJECT_TYPE_SOURCE_PERSON;
   const uninitSubmodules = scan.submodules.filter((s) => !s.initialized);
   const submoduleRemedy =
     uninitSubmodules.length > 0
@@ -9585,7 +9759,7 @@ ${stageProgress}
   // only its creation stub, which `next` refuses to route, so an interrupted
   // creation never leaves a routable workflow without its initialization audit.
   appendAuditEvent(projectDir, "WORKSPACE_INITIALISED", {
-    Request: flags["take-request"] ?? `/aidlc ${flags.arguments || scope}`,
+    Request: startRequest,
     "Project Type": projectType,
     [PROJECT_TYPE_SOURCE_FIELD]: projectTypeSource,
     Scope: scope,
@@ -9643,7 +9817,7 @@ ${stageProgress}
   process.stdout.write(
     `Intent created: ${createdDir} (space: ${createdSpace})
 State initialized: ${scope} scope, ${shownInScope} stages, ${effectiveDepth} depth
-${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${declaredType ? " (you said so)" : ""}
+${composedPlan ? `Plan: ${composedPlanLabel(flags["plan-name"])}${flags["save-as"] === undefined ? ", for this piece of work only (no scope file written)" : ""}\n` : ""}Project type: ${projectType}${projectTypeSource === PROJECT_TYPE_SOURCE_PERSON ? " (you said so)" : ""}
 ${declaredType === "Brownfield" && scan.projectType !== "Brownfield" ? `${NO_CODE_FOUND_YET}\n` : ""}Languages: ${scan.languages}
 Frameworks: ${scan.frameworks}
 Build System: ${scan.buildSystem}
@@ -13812,9 +13986,10 @@ function handleCodekbPublish(
 // INVALID with the parse error. Needs no store, so a first scan can check its
 // candidate before publication.
 //
-// Always exits 0 with the verdict in the output (read-only query - mirrors
-// codekb-path; refusals are for lifecycle verbs). No mkdir, no state write,
-// no audit. The one write: the compared repo's own `scope-draft-<repo>.md` in
+// Exits 0 with the verdict in the output (read-only query - mirrors
+// codekb-path), except a usage error, which is refused like any other with
+// exit 1. No mkdir and no state write; a verdict records no audit row. The one
+// write: the compared repo's own `scope-draft-<repo>.md` in
 // the active record's `inception/reverse-engineering/` is the stage's
 // temporary input, written only for this compare, so the compare removes it
 // whatever the verdict (no shell delete). `record` is the record the handler
@@ -13857,6 +14032,29 @@ function scannedThisAttempt(projectDir: string, repo: string): boolean {
   }
 }
 
+// The file --check or --compare names, read whole. A folder is refused here:
+// reading one fails with the runtime's own words, which name neither the flag
+// nor the path. A path with no root starts at the project folder, which need
+// not be the folder the command runs in, so a missing file names that folder,
+// last: the audit row swaps it for <project-dir> only before a separator, a
+// space or the end of the text (redactProjectDirPrefix).
+function scopeDiffFile(projectDir: string, flag: "check" | "compare", value: string): { path: string; text: string } {
+  const given = value !== "true" ? value : "";
+  if (!given) die(`codekb-scope-diff --${flag}: no file was given. Put the path of the file to ${flag} right after --${flag}.`);
+  const path = resolve(projectDir, given);
+  if (!existsSync(path)) {
+    const from = parse(given).root === ""
+      ? ". The path you gave was looked up starting from the project folder, so write it from that folder " +
+        `or give the full path. The project folder is ${resolve(projectDir)}`
+      : "";
+    die(`codekb-scope-diff --${flag}: file not found: ${path}${from}`);
+  }
+  if (statSync(path).isDirectory()) {
+    die(`codekb-scope-diff --${flag}: ${path} is a folder, not a file. Give the path of the file to ${flag}.`);
+  }
+  return { path, text: readFileSync(path, "utf-8") };
+}
+
 function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>): void {
   const asJson = flags.json === "true";
   const selection = resolveWorkflowSelection(projectDir);
@@ -13894,11 +14092,7 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   // timestamp written for it: does its scope block parse, and does its
   // fingerprint match the source now.
   if (flags.check !== undefined) {
-    const checkPath = flags.check && flags.check !== "true" ? resolve(projectDir, flags.check) : "";
-    if (!checkPath || !existsSync(checkPath)) {
-      die(`codekb-scope-diff --check: file not found: ${checkPath || "(missing path)"}`);
-    }
-    const checked = parseReScope(readFileSync(checkPath, "utf-8"));
+    const checked = parseReScope(scopeDiffFile(projectDir, "check", flags.check).text);
     if (!checked.ok) {
       emit(
         { verdict: "INVALID", reason: checked.reason, detail: checked.detail },
@@ -13938,13 +14132,10 @@ function handleCodekbScopeDiff(projectDir: string, flags: Record<string, string>
   let removed: { draft_removed?: true } = {};
   let removedLine = "";
   if (flags.compare !== undefined) {
-    const incomingPath = flags.compare && flags.compare !== "true" ? resolve(projectDir, flags.compare) : "";
-    if (!incomingPath || !existsSync(incomingPath)) {
-      die(`codekb-scope-diff --compare: file not found: ${incomingPath || "(missing path)"}`);
-    }
-    incomingText = readFileSync(incomingPath, "utf-8");
+    const incomingFile = scopeDiffFile(projectDir, "compare", flags.compare);
+    incomingText = incomingFile.text;
     const record = selection.intent === null ? null : recordDir(projectDir, selection.intent, space);
-    const draft = comparedScopeDraft(record, incomingPath, repo);
+    const draft = comparedScopeDraft(record, incomingFile.path, repo);
     if (draft !== null) {
       removeRecordFileNoFollow(draft.record, draft.rel);
       removed = { draft_removed: true };
@@ -14119,13 +14310,14 @@ export function projectTypeRecordedAsPersons(content: string, type: string): boo
     getField(content, PROJECT_TYPE_SOURCE_FIELD) === PROJECT_TYPE_SOURCE_PERSON;
 }
 
-// The work was set up as a new project by the scan (nobody said so), it has
-// not reached Construction, and the folder now scans as existing code. Returns
-// that scan so the question can say what was found; null otherwise.
+// The work was set up as a new project by the scan (nobody said so, and no
+// plan they approved), it has not reached Construction, and the folder now
+// scans as existing code. Returns that scan so the question can say what was
+// found; null otherwise.
 export function greenfieldWorkspaceGainedCode(projectDir: string, content: string): ScanResult | null {
   if (declaredProjectType(getField(content, "Project Type") ?? "") !== "Greenfield") return null;
   const source = getField(content, PROJECT_TYPE_SOURCE_FIELD);
-  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_HOME) return null;
+  if (source === PROJECT_TYPE_SOURCE_PERSON || source === PROJECT_TYPE_SOURCE_PLAN || source === PROJECT_TYPE_SOURCE_HOME) return null;
   // Teams build this work: the code their Units merge is its own.
   if (homeLocation(content) !== null) return null;
   if (constructionHasStarted(content, recordDir(projectDir))) return null;
@@ -14183,8 +14375,7 @@ function projectTypeWords(type: string): string {
 // project, skips a Reverse Engineering that has not finished. One locked
 // write, audited first. Moving the workflow back to run it is `next`'s job.
 function handleReclassify(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: workspace reclassify --project-type <greenfield|brownfield> [--intent <slug>] [--space <name>] [--message <id>] [--then-rerun] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("reclassify")}`);
   const allowed = new Set([
     "project-type", "intent", "space", "message", "person-words", "person-words-file", "then-rerun", "project-dir",
   ]);
@@ -15122,21 +15313,20 @@ function finishedWorkRecomposeRefusal(content: string, added: string[]): string 
 }
 
 function handleRecompose(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never => die(
-    `${message}\nUsage: recompose [--skip <slug,...>] [--add <slug,...>] ` +
-    "[--sensors <on|off>] [--learnings <on|off>] [--summary-confirmation <on|off>] [--collaborators <on|off>] [--review <adversarial|advisory|none>] " +
-    "[--message <id>] [--reason <text>] [--intent <slug>] [--space <name>] [--project-dir <path>] - repeat --skip/--add to list more stages.",
-  );
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("recompose")}`);
   const flips = { skip: new Set<string>(), add: new Set<string>() };
   // Settings approved together with the stage changes land in the same state
   // write, so one approval never leaves the plan half-applied.
   const settingKeys = new Set<ConfigKey>(["sensors", "learnings", "summary-confirmation", "collaborators", "review"]);
   const settings: IntentSettingsRequest = {};
-  // Why the plan changed, when the engine knows (a jump to a skipped stage).
+  // Why the plan changed, when the engine knows (a jump to a skipped stage, or
+  // the engine's own reason for a skip the person named).
   let reason: string | undefined;
   // The message of theirs that approved the settings, as the agent names it
-  // (--message): proved before the settings are recorded as theirs. Words from
-  // the form before it (--person-words, --person-words-file) are the agent's.
+  // (--message): proved before the settings are recorded as theirs. With no
+  // setting it is the message the person named their skip in, whose words the
+  // row keeps. Words from the form before it (--person-words,
+  // --person-words-file) are the agent's.
   const named: Record<string, string> = {};
   const allowed = new Set<string>([
     "skip", "add", "reason", "message", "person-words", "person-words-file", "intent", "space", "project-dir",
@@ -15173,7 +15363,12 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
       settings[name as ConfigKey] = { value, source: "you" };
     }
   }
-  const asked = setterMessage(projectDir, named, false, { request: Object.keys(settings).length === 0 });
+  // With a setting, the message named proves the setting is theirs
+  // (setterMessage); with none, it only adds their words to the engine's reason
+  // for their skip (skipReasonWithTheirWords), which never refuses.
+  const noSettings = Object.keys(settings).length === 0;
+  const asked: ReturnType<typeof setterMessage> = noSettings ? {} : setterMessage(projectDir, named, false);
+  const recorded = reason !== undefined && noSettings ? skipReasonWithTheirWords(projectDir, reason, named.message) : reason;
   const skipList = [...flips.skip];
   const addList = [...flips.add];
   if (skipList.length === 0 && addList.length === 0) {
@@ -15404,7 +15599,7 @@ function handleRecompose(projectDir: string, flags: Record<string, string>, rawA
           "Stages skipped": skipList.length > 0 ? skipList.join(", ") : "none",
           "Stages added": addList.length > 0 ? addList.join(", ") : "none",
           "Stages in Scope": String(executeStages.length),
-          ...(reason ? { Reason: reason } : {}),
+          ...(recorded ? { Reason: recorded } : {}),
           ...(isPersonAskedSkipReason(reason) || approvedAtCompose ? personGitNameField(projectDir) : {}),
         },
       },
@@ -15453,8 +15648,7 @@ function scopeNameTaken(name: string): boolean {
 }
 
 function handleScopeSave(projectDir: string, flags: Record<string, string>, rawArgs: readonly string[]): void {
-  const usage = (message: string): never =>
-    die(`${message}\nUsage: scope-save --name <name> [--keywords <word,...>] [--intent <slug>] [--space <name>] [--project-dir <path>]`);
+  const usage = (message: string): never => die(`${message}\n${utilityVerbUsage("scope-save")}`);
   const allowed = new Set(["name", "keywords", "intent", "space", "project-dir"]);
   for (const arg of rawArgs) {
     if (!arg.startsWith("--")) continue;
@@ -16328,6 +16522,17 @@ function handleResolveEnvScope(): void {
 export async function main(argv: string[]): Promise<void> {
   const rawArgs = argv;
   errorArgs = [...rawArgs];
+  // Help is answered before any flag is read or any turn settled: it changes
+  // nothing. Only the token right after the verb counts, so a flag value that
+  // reads like help is still the value.
+  if (asksForHelp(rawArgs)) {
+    handleHelp();
+    return;
+  }
+  if (rawArgs[0] !== undefined && Object.hasOwn(UTILITY_VERB_USAGE, rawArgs[0]) && asksForHelp(rawArgs.slice(1))) {
+    process.stdout.write(`${utilityVerbUsage(rawArgs[0])}\n`);
+    return;
+  }
   const { positional, flags, bareFlags, blankFlags } = parseArgs(rawArgs);
   const subcommand = positional[0];
   const isIntentCreate =

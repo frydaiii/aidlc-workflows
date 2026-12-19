@@ -30,7 +30,9 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendAuditEntry, appendAuditEntryUnlocked } from "./aidlc-audit.ts";
-import { previewPolicyProblem } from "./aidlc-artifact-resolution.ts";
+import {
+  ARTIFACT_REUSE_QUESTION_KIND, artifactReuseDecision, artifactReusedFields, previewPolicyProblem, reuseAnswerRecordsChoice,
+} from "./aidlc-artifact-resolution.ts";
 import { prepareReviewCopy, removeReviewCopy, sweepReviewCopies } from "./aidlc-kiro-review-copy.ts";
 import {
   askedQuestionFields,
@@ -200,6 +202,7 @@ import {
   recordAcceptedChanges,
   governedChangeControl,
   guardPolicyAcceptsChanges,
+  decideFence,
   ownShardRows,
   MESSAGE_SPENDING_EVENTS,
   readAuditShardEvents,
@@ -354,7 +357,7 @@ import {
 } from "./aidlc-testing-posture.js";
 import { aidlcDispatcherInvocation, aidlcEngineCommand, aidlcToolInvocation, bunLaunchFlags, compiledExecutable, entrySkillInvocation, quoteCommandArgument, swarmUnitTestCommand } from "./aidlc-runtime-paths.ts";
 import { DEFAULT_SUBPROCESS_TIMEOUT_MS } from "./aidlc-runtime-budget.ts";
-import { chatTookStepHere } from "./aidlc-record-core.ts";
+import { chatTookStepHere, showReplyLinesWithThisCall } from "./aidlc-record-core.ts";
 import { namesRepoOfItsOwn, ownRepoStep, unitPastCodeGeneration } from "./aidlc-unit-teams.ts";
 import { personGitNameField } from "./aidlc-git-name.ts";
 import {
@@ -1229,7 +1232,7 @@ function demoteReviewHeadings(body: Buffer): { bytes: Buffer; changed: string[] 
 
 // --- Subcommand: decision ---
 // Usage: aidlc-log decision --stage <slug> (--decision <text> | --decision-file <file>) [--options <csv>]
-//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation]
+//   [--rationale <text>] [--question-kind answer-mode|learnings-note|assumption-confirmation|artifact-reuse]
 //   [--checkpoint summary-confirmation --questions-file <path> [--unit <unit>] [--single]]
 //
 // Fires BEFORE AskUserQuestion, recording what options will be shown.
@@ -1400,14 +1403,15 @@ function handleDecision(args: string[]): void {
     const kind = flags["question-kind"];
     if (
       kind !== ANSWER_MODE_QUESTION_KIND && kind !== LEARNINGS_NOTE_QUESTION_KIND &&
-      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND
+      kind !== ASSUMPTION_CONFIRMATION_QUESTION_KIND && kind !== ARTIFACT_REUSE_QUESTION_KIND
     ) {
       error(
         `--question-kind ${JSON.stringify(kind)} is not a kind log decision records. Its kinds are ` +
           `"${ANSWER_MODE_QUESTION_KIND}", for the question of how the person answers a stage's questions, ` +
-          `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), and ` +
-          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation; leave the ` +
-          "flag off for any other question.",
+          `"${LEARNINGS_NOTE_QUESTION_KIND}", for the learnings question about a correction ("... ${LEARNINGS_CORRECTION_ASK}"), ` +
+          `"${ASSUMPTION_CONFIRMATION_QUESTION_KIND}", for Intent Capture's Assumption Confirmation, and ` +
+          `"${ARTIFACT_REUSE_QUESTION_KIND}", for whether to keep, modify or redo a stage's documents already there; ` +
+          "leave the flag off for any other question.",
       );
     }
     fields[QUESTION_KIND_FIELD] = kind;
@@ -1518,7 +1522,9 @@ function handleDecision(args: string[]): void {
   // automatically) ride with it, once, with their order; a run that keeps none
   // prints as before.
   let forReply: { lines: string[]; said(): void } = { lines: [], said: () => {} };
-  // A marked one is the box's or the Stop hook's to show where they do (markedLinesMessage).
+  let chat: string | undefined;
+  // Where a hook shows them, none rides the question: the shell hook after this
+  // call shows them (showReplyLinesWithThisCall, below).
   let leave: { tool?: "leave" } = {};
   try {
     if (planApprovalAsk().gateNoticesInBox(pd)) leave = { tool: "leave" };
@@ -1526,7 +1532,7 @@ function handleDecision(args: string[]): void {
     // Read as any host: the question carries them.
   }
   try {
-    const chat = fields.Session || resolveInvokingSessionId(pd);
+    chat = fields.Session || resolveInvokingSessionId(pd) || undefined;
     if (chat) forReply = pendingPersonLines(pd, chat, { replyOnly: true, ...leave });
   } catch {
     // The next reply says them.
@@ -1558,6 +1564,7 @@ function handleDecision(args: string[]): void {
     })
   );
   forReply.said();
+  if (chat && leave.tool === "leave" && !isReadOnlyEngineProbe()) showReplyLinesWithThisCall(pd, chat);
 }
 
 // What a logged question shows the person (aidlc-questions.ts): the command or
@@ -2552,9 +2559,18 @@ function handleAnswer(args: string[]): void {
   let wayUnasked = false;
   // The way taken back: the mode question its answer closes goes on the record with it.
   let takenBack = false;
+  // The keep, modify or redo question, answered with a whole label: that choice
+  // for the stage's documents goes on the record with the answer, in the run the
+  // question was asked in (an isolated run's own, when its row says so).
+  let reuse: "keep" | "modify" | "redo" | null = null;
+  let reuseIsolated = false;
   const laterStages = flags["later-stages"] === "true";
   if (flags.checkpoint === undefined && !isNonAnswer(reply)) {
     const asked = openDecisionBlock(resolveActiveProjectDir(projectDir, flags.stage), flags.stage);
+    if (asked !== null && reuseAnswerRecordsChoice(flags.stage, asked) && auditBlockField(asked, "Unit") === (flags.unit ?? null)) {
+      reuse = artifactReuseDecision(reply);
+      reuseIsolated = auditBlockField(asked, "Workflow")?.startsWith("single-stage:") === true;
+    }
     const labels = OFFERED_ANSWER_MODES.map((mode) => ANSWER_MODE_LABELS[mode]);
     const namesNoWay: () => never = () => error(
       `--details ${formatReceivedReply(reply)} does not name a way to answer. Pass the way the person chose, ` +
@@ -3364,6 +3380,18 @@ function handleAnswer(args: string[]): void {
           ...askedQuestionFields(pd, { type: ANSWER_MODE_QUESTION_KIND, shows: questionShows([decision, options]) }),
         });
       }
+      // The choice for the stage's documents, its own folder named, before the
+      // answer, so a failed second write leaves the question open for a retry.
+      if (reuse !== null && stageNode !== undefined) {
+        emitAudit(pd, "ARTIFACT_REUSED", artifactReusedFields(pd, stageNode, {
+          decision: reuse,
+          artifacts: `${flags.unit && isPerUnitStage(stageNode) ? `construction/${flags.unit}` : stageNode.phase}/${stageNode.slug}/`,
+          ...(flags.unit ? { unit: flags.unit } : {}),
+          single: flags.single === "true" || reuseIsolated,
+        }));
+      } else {
+        reuse = null;
+      }
       emitAudit(pd, "QUESTION_ANSWERED", fields);
     } catch (e) {
       error(`Audit emission failed: ${errorMessage(e)}`);
@@ -3462,6 +3490,7 @@ function handleAnswer(args: string[]): void {
       JSON.stringify({
         emitted: "QUESTION_ANSWERED",
         stage: flags.stage,
+        ...(reuse !== null ? { reuse } : {}),
         ...(asksForNote
           ? {
             agent_note: "When their reply already says what the note is, that is the note: take their words and do " +
@@ -4229,12 +4258,34 @@ function stageBox(state: string, stage: string): string | undefined {
 // Whether the stage's latest review lists a finding as New or still open
 // (Unresolved). A review that finished after the person's reply brings such a
 // finding to them at the gate, so that reply stands for nothing it lists: the
-// recovery pass's note (reviewVerdictStep) and an approval naming the reply
-// (gateShownToNamedReply) read this one rule. An unknown stage counts as one.
+// recovery pass's note and the re-check of the agent's own fixes
+// (reviewVerdictStep) and an approval naming the reply (gateShownToNamedReply)
+// read this one rule. An unknown stage counts as one.
 export function reviewHasUnseenFinding(pd: string, slug: string): boolean {
   const reviewed = loadStageGraphAll().find((stage) => stage.slug === slug);
   return reviewed === undefined || readReviewArtifactContexts(pd, reviewed).some((context) =>
     context.findings.some((finding) => finding.status === "New" || finding.status === "Unresolved"));
+}
+
+// Whether a stage's terminal verdict leaves the one re-check of the agent's own
+// fixes open (stage-protocol-reviewer.md, "Your own points before the gate"):
+// the Guard Policy keeps a change after a review and the review freeze stands
+// aside for this work, the review left a point open, and the attempt's one
+// recovery is unspent, read from the audit because `next` hands no attempt.
+function ownFixesRecheckOpen(
+  pd: string,
+  stage: string,
+  reviewer: string,
+  state: string,
+  selection: { intent?: string; space: string },
+): boolean {
+  if (!guardPolicyAcceptsChanges(pd, state, { selection })) return false;
+  if (decideFence(pd, "review-freeze", { stateContent: state, selection }).decision !== "stand-aside") return false;
+  if (!reviewHasUnseenFinding(pd, stage)) return false;
+  const node = loadStageGraphAll().find((entry) => entry.slug === stage);
+  if (node === undefined) return false;
+  const attempt = reviewAttemptAccounting(pd, reviewAttemptWindow(pd, state, node), state, node, reviewer, undefined, undefined);
+  return !attempt.recoverySpent;
 }
 
 // The agent's next step after a stage's verdict is recorded (#2400). The
@@ -4259,7 +4310,10 @@ export function reviewHasUnseenFinding(pd: string, slug: string): boolean {
 // again) and a learnings question answered since the stage started (since the
 // Request Changes, for a stage being revised) is not asked again. Whether the
 // step asks one is the agent's reading of the person's words, so the note names
-// it beside the gate's report, and either may end the turn.
+// it beside the gate's report, and either may end the turn. At a stage whose
+// gate has not opened, a pass that is not a one-off first names the one re-check
+// of the agent's own fixes while it is open (ownFixesRecheckOpen) and the
+// learnings question is not yet answered.
 export function reviewVerdictStep(
   pd: string,
   flags: Record<string, string>,
@@ -4322,28 +4376,39 @@ export function reviewVerdictStep(
     });
   }
   if (node.phase === "construction" && isAutonomousConstructionGate(state, node, pd)) return null;
-  // A recovery pass re-checked an invalidated review, and a backward jump began
-  // this attempt: either way the gate's brief is the stale one.
-  const stale = request.recovery ||
+  // A recovery pass under strict re-checked an invalidated review, and a backward
+  // jump began this attempt: either way the gate's brief is the stale one. Under
+  // relaxed or off the review was kept, so its re-check opens the plain brief
+  // and no approval was refused for it.
+  const work = { intent: selection.intent ?? undefined, space: selection.space };
+  const invalidated = request.recovery && !guardPolicyAcceptsChanges(pd, state, { selection: work });
+  const stale = invalidated ||
     backwardJumpBoundary(reviewInvalidationAttemptView(readAuditShardEvents(pd), flags.stage).floor) !== undefined;
   const brief = stageReviewBriefCommand(flags.stage, stale ? "stale" : box === "revising" ? "revision" : "first");
   const learnings = fromNext?.learningsAnswered !== true &&
     learningsRitualRuns(ceremonyPolicyValues(getField(state, "Scope"), state).learnings);
+  // The one re-check of the agent's own fixes comes first, before the learnings
+  // question and the gate; a step after the learnings answer goes on to the gate.
+  const recheck = !oneOff && fromNext?.learningsAnswered !== true && (box === "in-progress" || box === "revising") &&
+    ownFixesRecheckOpen(pd, flags.stage, flags.reviewer, state, work)
+    ? renderReviewRequestCommand({ projectDir: pd, stage: flags.stage, reviewer: flags.reviewer, iteration: iteration + 1 })
+    : undefined;
   if (box === "in-progress") {
     return reviewVerdictNote({
       kind: learnings ? "learnings" : "gate",
       report: stageGateReportCommand(flags.stage, "awaiting-approval"),
       summary: true,
       brief,
+      ...(recheck !== undefined ? { recheck } : {}),
     });
   }
-  // The one recovery pass at an open gate the person already answered: the
-  // approval refused for the stale review stands on their reply, which nothing
-  // has used, so the agent records it rather than asking again. A reply in
-  // another chat is not named: the agent here never saw its words. A pass with
-  // a finding they have not seen (a NOT-READY one, or a READY one with a minor
-  // point) brings it to them at the gate, with the brief.
-  if (request.recovery && box === "awaiting-approval" && verdict === "READY" &&
+  // The one recovery pass of an invalidated review at an open gate the person
+  // already answered: the approval refused for the stale review stands on their
+  // reply, which nothing has used, so the agent records it rather than asking
+  // again. A reply in another chat is not named: the agent here never saw its
+  // words. A pass with a finding they have not seen (a NOT-READY one, or a READY
+  // one with a minor point) brings it to them at the gate, with the brief.
+  if (invalidated && box === "awaiting-approval" && verdict === "READY" &&
     personRepliedSinceGateShown(pd, { stage: flags.stage }) === true && !reviewHasUnseenFinding(pd, flags.stage)) {
     const replies = personsGateReply(pd, resolveInvokingSessionId(pd), flags.stage).replies;
     if (replies.length > 0) {
@@ -4364,6 +4429,7 @@ export function reviewVerdictStep(
     report: stageGateReportCommand(flags.stage, box === "revising" ? "revised" : "awaiting-approval"),
     summary: false,
     brief,
+    ...(recheck !== undefined ? { recheck } : {}),
   });
 }
 
@@ -4699,14 +4765,19 @@ function handleReview(args: string[]): void {
           single: flags.single === "true",
         })
       : null;
-    // A review of a Unit whose code or documents changed after its review,
-    // with checkpoints on, re-checks that change: it is reviewed, not accepted.
-    const recheck = flags.unit !== undefined &&
-      getField(state, "Construction Checkpoints") === "enabled";
+    // A review that re-checks a change kept after its review reviews it, so the
+    // change is not recorded as accepted. That holds for a Unit's review with
+    // checkpoints on, and for a stage's first re-check under relaxed or off; a
+    // retried re-check finds the slot spent and records the change, so an
+    // unfinished one never hides it.
+    const recheck = flags.unit !== undefined
+      ? getField(state, "Construction Checkpoints") === "enabled"
+      : action === "review-request" && !attempt.recoverySpent && flags["person-asked"] !== "true" &&
+        guardPolicyAcceptsChanges(pd, state, { selection: { intent, space } });
     if (receipts?.changeControlRead || summaryEvidence.changeControlRead) {
       governedChangeControl(pd, state, { intent, space });
       notices.push(...recordAcceptedChanges(pd, [
-        ...(receipts?.acceptedChanges ?? []).filter((change) => !recheck || change.unit !== flags.unit),
+        ...(receipts?.acceptedChanges ?? []).filter((change) => !recheck || change.unit !== (flags.unit ?? null)),
         ...(summaryEvidence.ok ? summaryEvidence.acceptedChanges ?? [] : []),
       ], { intent, space }));
     }
@@ -4882,14 +4953,16 @@ function handleReview(args: string[]): void {
           receipts?.newestSourceUnit === (flags.unit ?? null);
         const sourceScopeStale =
           sameSourceRecoveryScope && receipts?.sourceStale === true;
-        // A Unit whose reviewed work changed, whether the Guard Policy made its
-        // review stale or accepted the change, gets the same one recovery pass.
+        // A Unit or a stage whose reviewed work changed, whether the Guard Policy
+        // made its review stale or kept it, gets the same one recovery pass. A
+        // stage's review the person asks for stays theirs, so its row keeps their words.
         const artifactScopeStale =
           receipts !== null &&
           (flags.unit
             ? receipts.unitStale.has(flags.unit) ||
               receipts.acceptedChanges.some((change) => change.unit === flags.unit)
-            : receipts.stageStale);
+            : receipts.stageStale ||
+              (flags["person-asked"] !== "true" && receipts.acceptedChanges.some((change) => change.unit === null)));
         // With Construction checkpoints on, a review of a Unit whose reviewed
         // code changed outside any review re-checks that change: it is the
         // recovery pass.
@@ -4994,13 +5067,12 @@ function handleReview(args: string[]): void {
         const refuseBound = (code: string, invariant: string, message: string): never =>
           personMayHaveAsked() ? refuseReview(message) : refuseAttemptGuard(code, invariant, message);
         // Under relaxed or off the change is accepted and no review is owed (the
-        // rule recoveryReviewOwed in aidlc-state.ts reads), so a review of a Unit
-        // the agent starts on its own past the one recovery is refused to it
-        // alone, and its way on is the Unit's next step: never the person's
-        // question, a redo of built work or a restart of the stage. A stage's own
-        // review keeps its way on, and so does a swarm Bolt.
+        // rule recoveryReviewOwed in aidlc-state.ts reads), so a review the agent
+        // starts on its own past the one recovery is refused to it alone, and its
+        // way on is `next`, after the Unit's completion when that is open: never
+        // the person's question, a redo of built work or a restart of the stage.
+        // A swarm Bolt keeps its own way on.
         const changeAccepted = (): boolean =>
-          flags.unit !== undefined &&
           !(autonomousCandidate && attempt.boltStarted) &&
           guardPolicyAcceptsChanges(pd, state, { selection: { intent, space } });
         const refuseChangeAccepted = (retryWith: string | null): never =>

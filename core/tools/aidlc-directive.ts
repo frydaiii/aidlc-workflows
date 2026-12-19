@@ -89,6 +89,9 @@ export const VALID_PROTOCOL_MODULES = [
   "reviewer",
   "ensemble",
   "construction",
+  // The per-Unit walk, the autonomy choice and Grouped Plan Approval, named on
+  // the Construction steps of work with Units.
+  "units",
   "swarm",
   "learnings",
   // The Construction and ensemble branches a step can take, each named only
@@ -192,6 +195,7 @@ export interface RunStageWaveEntry {
 }
 
 export interface RunStageWave {
+  // Design uses one logical wave across implementation batches, so every prefix has index 0.
   batch_index: number;
   entries: RunStageWaveEntry[];
 }
@@ -553,9 +557,8 @@ export interface RunStageDirective {
   // wave: optional stage-major parallelization surface for the four inline
   // per-unit design stages. Entries come from one healed Bolt-DAG snapshot and
   // are complete per-unit execution records. build_required/review_state make
-  // crash recovery deterministic: covered-but-unreviewed units stay in their
-  // current batch as review-only work instead of allowing a dependent batch or
-  // the stage gate to advance. Absent on unit-major iteration, code-generation,
+  // crash recovery deterministic: Units with complete artifacts can finish
+  // review while sibling builds wait. The gate waits for all applicable Units. Absent on unit-major iteration, code-generation,
   // and the no-DAG degrade path.
   wave?: RunStageWave;
   // consumes_absent: REQUIRED declared inputs whose resolved file does NOT
@@ -1638,7 +1641,7 @@ export function unitStepNote(invocation: string): string {
  * The Construction autonomy choice, as a step. A live Kiro IDE run with no skill
  * loaded never put it to the person, so they were never asked how to carry on.
  * The question and the two choices are the protocol's own
- * (stage-protocol-construction.md, "Autonomy choice"), and only the setter
+ * (stage-protocol-units.md, "Autonomy choice"), and only the setter
  * records the answer: `log decision` would record words with no grant.
  */
 export function autonomyChoiceNote(boltInvocation: string): string {
@@ -1686,11 +1689,13 @@ export function reviewRequestNote(
 // protocol (after a compaction) otherwise guesses at the tool. A Unit's step
 // after its last pass is its route's (the next Unit, its checkpoint, a team's
 // Unit gate), so it is `next`, after the Unit's completion when it is still open.
+// The re-check of the agent's own fixes, when the logger names it, comes first:
+// the one exception before the rest of the step.
 export type ReviewVerdictStep =
   | { kind: "person-wrote"; next: string }
   | { kind: "next-pass"; request: string }
   | { kind: "unit"; next: string; complete?: string }
-  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string }
+  | { kind: "learnings" | "gate"; report: string; summary: boolean; brief: string; recheck?: string }
   | {
     kind: "reply-stands";
     stage: string;
@@ -1701,6 +1706,11 @@ export type ReviewVerdictStep =
     brief: string;
   };
 const NO_FURTHER_PASS = "No further review pass follows: run stage-completion verification, then ";
+const noFurtherPassBut = (recheck: string | undefined): string => recheck === undefined ? NO_FURTHER_PASS :
+  "No further review pass follows, with one exception to take first: if an open point is yours to fix " +
+    '(stage-protocol-reviewer.md, "Your own points before the gate"), fix only those and request one re-check of ' +
+    `your fixes with \`${recheck}\`, then follow its verdict's step instead. Otherwise run stage-completion ` +
+    "verification, then ";
 export function reviewVerdictNote(step: ReviewVerdictStep): string {
   switch (step.kind) {
     case "person-wrote":
@@ -1714,12 +1724,12 @@ export function reviewVerdictNote(step: ReviewVerdictStep): string {
       return `No further review pass follows: ${step.complete === undefined ? "" : `record this Unit's completion with \`${step.complete}\`, then `}` +
         `run \`${step.next}\` and follow the step it returns, in this turn.`;
     case "learnings":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}take the learnings step ` +
         "(stage-protocol-learnings.md): when it has a question for the person, ask it and end the turn there. After " +
         `their answer, or now when it has none, run \`${step.report}\`, then \`${step.brief}\`, printing its output ` +
         "as the review brief, and ask the approval question.";
     case "gate":
-      return `${NO_FURTHER_PASS}${step.summary ? "say the completion summary, then " : ""}run ` +
+      return `${noFurtherPassBut(step.recheck)}${step.summary ? "say the completion summary, then " : ""}run ` +
         `\`${step.report}\`, then \`${step.brief}\`, printing its output as the review brief, and ask the approval ` +
         "question in this turn.";
     case "reply-stands":

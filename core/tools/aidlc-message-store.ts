@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { appendAuditEntryUnlocked as AppendAuditEntryUnlocked } from "./aidlc-audit.ts";
+import type {
+  appendAuditEntryUnlocked as AppendAuditEntryUnlocked,
+  maskSecretShapes as MaskSecretShapes,
+} from "./aidlc-audit.ts";
 import {
   acquireAuditLock,
   agentTerminalHost,
@@ -29,6 +32,7 @@ import {
   parseArgs,
   PLAN_APPROVAL_ASK_TYPE,
   type PersonsWords,
+  PERSON_ASKED_SKIP_REASON,
   personsWordsText,
   promptHookRanRecently,
   readAuditShardEvents,
@@ -344,6 +348,23 @@ export function noReplySince(projectDir: string, session: string | null, since: 
     message.route.scope === null && !message.route.newIntent && message.route.projectType === null &&
     message.route.skip.length === 0 && message.route.add.length === 0;
   return !(chat.length > 0 ? chat : all).some((message) => Date.parse(message.at) >= from && !command(message));
+}
+
+// Whether the person has said something since `since` in the chat `session`:
+// the reply-since-shown rule (noReplySince), which a person at their own
+// terminal and a switched-off presence check pass.
+export function personRepliedSince(projectDir: string, session: string | null, since: string): boolean {
+  return humanPresenceGuardDisabled() || commandAtPersonsTerminal() || !noReplySince(projectDir, session, since);
+}
+
+// Whether the person replied after a composed plan was kept at `at`. With no
+// reply of theirs on record at all (a host whose prompt hook keeps none, a
+// prompt it skipped) nothing places a plan before or after one, so every plan
+// counts as seen and the plan kept last stands, as before plans had times. The
+// step that creates the work and the creation itself read the same plan by it.
+export function composerPlanSeen(projectDir: string, session: string | null): (at: string) => boolean {
+  if (!personRepliedSince(projectDir, session, new Date(0).toISOString())) return () => true;
+  return (at) => personRepliedSince(projectDir, session, at);
 }
 
 // Nothing on record: no prompt hook kept the person's message. While AI-DLC's
@@ -967,6 +988,28 @@ export function proveMessage(
   if (options.request !== true || !("refusal" in proof)) return proof;
   const kind: RequestKind = options.planApprovalOff === true ? "plan-approval-off" : what === "setting" ? "setting" : "any";
   return { refusal: requestMessageStep(pd, proof.refusal, kind) };
+}
+
+// The reason a skip the person named is recorded with: the engine's token,
+// then their words as the message they named it in keeps them, when that
+// message proves as theirs (the request form), masked by the row writer's own
+// masker (maskSecretShapes): the reason goes to the state tool as an argument
+// another account may list, so it holds no key the row would mask. It only adds their words, so
+// it never refuses: a message that does not prove, or a record that cannot be
+// read, leaves the reason as given, and so does any reason but the token.
+export function skipReasonWithTheirWords(pd: string, reason: string, id: string | undefined): string {
+  if (reason !== PERSON_ASKED_SKIP_REASON || id === undefined) return reason;
+  try {
+    const proof = proveMessage(pd, id, "request", { request: true });
+    if (!("message" in proof) || proof.message.words === null) return reason;
+    const words = personsWordsText(proof.message.words).trim();
+    if (words === "") return reason;
+    // Loaded here: aidlc-audit.ts reaches this module through aidlc-lib.ts.
+    const audit = require("./aidlc-audit.ts") as { maskSecretShapes: typeof MaskSecretShapes };
+    return `${reason}: ${audit.maskSecretShapes(words)}`;
+  } catch {
+    return reason;
+  }
 }
 
 function messageProof(

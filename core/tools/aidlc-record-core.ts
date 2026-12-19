@@ -16,7 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { dlopen, FFIType, type Pointer } from "bun:ffi";
 import { ensureWorkspaceEngineFolder, runtimeHarnessDir, runtimeHarnessName, SPACE_NAME_REGEX, WORKSPACE_ENGINE_DIR, workspaceEngineFile, workspaceEnginePath } from "./aidlc-runtime-paths.ts";
 import { validateUnitName } from "./aidlc-review-records.ts";
-import { activeSpace, assertNoSymlinkInChainOrThrow, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
+import { activeSpace, assertNoSymlinkInChainOrThrow, boundedGitMetadataText, DEFAULT_SPACE, ENGINE_DIR, engineDirFor, intentsDir, isPlainObject, listIntentDirs, mainCheckoutOfWorktree, pinnedWork, readAppendOnlyFileNoFollowOrThrow, readRegularFileNoFollowOrThrow, refuseEngineObserverWrite, spaceRecordRoot, withWorkPinned, workspaceRoot, writeFileAtomic } from "./aidlc-locks.ts";
 import { escapeRegex } from "./aidlc-markdown.ts";
 import { gitCommonDirOf } from "./aidlc-git.ts";
 import { jsoncDocumentValue, withoutBom } from "./aidlc-distribution.ts";
@@ -58,14 +58,43 @@ export function readActiveIntentCursor(projectDir: string, space?: string): stri
   } catch {
     const main = mainCheckoutOfWorktree(projectDir);
     if (main === null) return null;
+    // A swarm Unit's worktree has no cursor of its own; the main checkout's can
+    // be moved to other work, or removed, by another chat while the Unit is
+    // built (#1274), so the Unit's own work comes first.
+    const unit = swarmUnitWorktreeRecord(projectDir, main, sp);
     try {
-      raw = readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
+      raw = unit ?? readFileSync(join(intentsDir(main, sp), ACTIVE_INTENT_POINTER), "utf-8").trim();
     } catch {
       return null;
     }
   }
   if (raw.length > 0 && existsSync(join(dir, raw, "aidlc-state.md"))) return raw;
   return null;
+}
+
+// The record a swarm Unit's worktree was made for, read from the worktree
+// metadata `aidlc worktree create` wrote, when it names a record in `space`
+// and this folder is the Bolt worktree it names under `main`. Anything else,
+// an unreadable file included, is null: the caller falls back to the main
+// checkout's cursor. delegatedWorktreeIntent owns the full provenance check.
+function swarmUnitWorktreeRecord(projectDir: string, main: string, space: string): string | null {
+  const text = boundedGitMetadataText(join(projectDir, ".aidlc", "worktree-meta.json"), 64 * 1024);
+  if (text === null) return null;
+  let meta: Record<string, unknown>;
+  try {
+    meta = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(meta) || typeof meta.swarmUnit !== "string" || typeof meta.boltSlug !== "string" ||
+    typeof meta.intentRecord !== "string") return null;
+  const prefix = `aidlc/spaces/${space}/intents/`;
+  const name = meta.intentRecord.startsWith(prefix) ? meta.intentRecord.slice(prefix.length) : "";
+  if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) return null;
+  const expected = typeof meta.intentId8 === "string" && BOLT_INTENT_ID8_REGEX.test(meta.intentId8)
+    ? worktreePath(main, meta.intentId8, meta.boltSlug)
+    : meta.intentId8 === undefined ? legacyWorktreePath(main, meta.boltSlug) : null;
+  return expected !== null && canonicalPathKey(expected) === canonicalPathKey(projectDir) ? name : null;
 }
 
 // The active intent's RECORD directory NAME (`<slug>-<id8>`) for a space, or
@@ -1743,16 +1772,15 @@ export function delegatedWorktreeIntent(projectDir: string): {
     : legacyWorktreePath(parent, meta.boltSlug);
   if ((meta.intentId8 !== undefined &&
     (typeof meta.intentId8 !== "string" || !BOLT_INTENT_ID8_REGEX.test(meta.intentId8))) ||
-    canonicalPathKey(expectedDir) !== child ||
-    relativeRecordDir(parent) !== meta.intentRecord) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    canonicalPathKey(expectedDir) !== child) {
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   assertNoSymlinkInChainOrThrow(parent, relative(parent, projectDir));
   const [, space, intent] = record;
   const intentUuid = listIntents(parent, space).find((entry) => entry.dirName === intent)?.uuid;
   if (meta.intentId8 !== undefined &&
     (!intentUuid || meta.intentId8 !== idSuffix(intentUuid))) {
-    throw new Error("Delegated worktree does not match the active parent intent record");
+    throw new Error("Delegated worktree does not match its parent intent record");
   }
   const unreadable: string[] = [];
   const creations = maximalAttemptEvents(readAuditShardEvents(parent, intent, space, unreadable).filter(
@@ -3269,16 +3297,28 @@ export function isoTimestamp(): string {
 export const PERSON_ASKED_SKIP_REASON = "the person asked to skip it";
 
 // Whether a skip's reason is the person's: the engine's token, as the step
-// names it or with the agent's words after it (the person's why, which stays
-// in the record).
+// names it or with words after it: the person's own, which recompose and report copy
+// from the message they named the skip in, or the agent's.
 export function isPersonAskedSkipReason(reason: string | null | undefined): boolean {
   return reason?.startsWith(PERSON_ASKED_SKIP_REASON) === true;
+}
+
+// A skip's reason as a line the person reads, or the agent says, shows it: for
+// the person's own skip, the engine's token alone. Their words after it stay in
+// the record only.
+export function shownSkipReason(reason: string): string {
+  return isPersonAskedSkipReason(reason) ? PERSON_ASKED_SKIP_REASON : reason;
 }
 
 // Lines the person must hear that the engine puts on a step the agent passes
 // through without speaking (the print that creates the work, the reply to
 // "new project or existing code"). They are kept for this chat and said, in
-// order, with the next step the agent speaks from, then cleared. They belong to
+// order, with the next step the agent speaks from. That step marks them handed
+// and they ride no later step; the next step the agent speaks from clears them,
+// and until then a skip the agent reports of the stage it left, for any reason,
+// comes with bringBackHandedPersonLines, which sets them waiting again: the agent
+// left that step before the person wrote again. An older AI-DLC reading the
+// record says such a line once more. They belong to
 // the person's current turn, and a line still waiting when that turn ends is
 // carried into the next one (carryPendingPersonLines, from the prompt hook and
 // from creation), so one the person has not heard yet is not lost because they
@@ -3294,11 +3334,13 @@ export function isPersonAskedSkipReason(reason: string | null | undefined): bool
 // only once the person has written after a step carried it (the prompt hook's
 // carry); it has no age limit.
 //
-// A line its writer marks `tool` is one a hook may show the person itself where
-// the host draws a hook's line (gateNoticesInBox): the hook takes it off this
-// record before it prints it, and no step hands out a line a hook is still to
-// show. Everywhere else, and to an engine that does not know the mark, it is an
-// ordinary line and rides a step.
+// A line its writer marks `tool`, and every line kept for the reply, is one a
+// hook may show the person itself where the host draws a hook's line
+// (gateNoticesInBox): the hook takes it off this record before it prints it, and
+// no step hands out a line a hook is still to show. There a box often ends the
+// turn with no message before it, so a line handed to the agent for its last
+// message was never read. Everywhere else, and to an engine that does not know
+// the mark, it is an ordinary line and rides a step.
 const PENDING_PERSON_LINES_MAX_AGE_MS = 15 * 60 * 1000;
 const PERSON_LINES_SAID_MAX = 20;
 
@@ -3309,7 +3351,8 @@ interface PendingPersonLine {
   turn: string;
   // Kept for the reply the person reads: said until the person writes again.
   reply?: true;
-  // A step carried this reply line in the turn it belongs to.
+  // A step carried this line in the turn it belongs to: a reply line keeps
+  // riding, an ordinary one rides no later step.
   handed?: true;
   // A hook may show it to the person itself.
   tool?: true;
@@ -3403,21 +3446,30 @@ export function addPendingPersonLines(
 // The lines waiting for the next step the agent speaks from; with `replyOnly`
 // (a question the agent logs before asking it) only those kept for the reply,
 // with `ordinaryOnly` (the question box at a gate) only the others.
-// `said()` clears the ordinary lines handed out once the step carries them and
-// marks the reply lines carried, which keep riding the steps until the person
-// writes; until then every line stays waiting. What was written to the record
+// `said()` marks the lines handed out once the step carries them: an ordinary
+// one then rides no later step and goes with the next step that calls `said()`,
+// a reply line keeps riding the steps until the person writes; until then every
+// line stays waiting. What was written to the record
 // after the read (a line a command queued while its output was relayed, a
 // carry, a heard mark) stays as written. `tool: "leave"` (where a hook shows
-// the marked lines) leaves out every marked line kept for the reply, which the
-// gate's box or the Stop hook shows, and a marked line this command wrote, which
+// the marked lines) leaves out every line kept for the reply, which a hook shows
+// (showReplyLinesWithThisCall), and a marked line this command wrote, which
 // the shell hook after it shows; one an earlier command left (its hook did not
 // run, or waited beside an engine error) rides this step as any line does. `tool:
 // "only"` hands the marked ones to the hook, which takes them (`take()`) before
-// it prints them.
+// it prints them. `carried` (a prompt hook that ran `next` ahead of the agent
+// and wrote its step) keeps to the lines that step carried, queued by the time
+// that `next` ended: one of its notices, or within its narration (where a line
+// said as the stage comes is joined).
 export function pendingPersonLines(
   projectDir: string,
   sessionId: string,
-  options: { replyOnly?: boolean; ordinaryOnly?: boolean; tool?: "leave" | "only" } = {},
+  options: {
+    replyOnly?: boolean;
+    ordinaryOnly?: boolean;
+    tool?: "leave" | "only";
+    carried?: { notices: readonly string[]; narration: string; by: number };
+  } = {},
 ): { lines: string[]; reply: boolean; said(): void; take(): string[] } {
   const path = pendingPersonLinesPath(projectDir, sessionId);
   const none = { lines: [], reply: false, said: () => {}, take: () => [] };
@@ -3443,35 +3495,41 @@ export function pendingPersonLines(
   const saved = readPendingPersonLines(path, turn, work, read);
   // When this command started: a line written since is its own.
   const started = Date.now() - process.uptime() * 1000;
-  const hookShows = (entry: PendingPersonLine): boolean =>
-    entry.tool === true && (entry.reply === true || entry.at >= started);
+  const marked = (entry: PendingPersonLine): boolean => entry.tool === true || entry.reply === true;
+  const hookShows = (entry: PendingPersonLine): boolean => entry.reply === true || (entry.tool === true && entry.at >= started);
+  const leftBehind = (entry: PendingPersonLine): boolean => entry.handed === true && entry.reply !== true;
   const handed = saved.lines.filter((entry) =>
+    !leftBehind(entry) &&
     (options.ordinaryOnly === true ? entry.reply !== true : entry.reply === true || options.replyOnly !== true) &&
-    (options.tool === undefined || (options.tool === "only" ? entry.tool === true : !hookShows(entry))));
+    (options.tool === undefined || (options.tool === "only" ? marked(entry) : !hookShows(entry))) &&
+    (options.carried === undefined ||
+      (entry.at <= options.carried.by &&
+        (options.carried.notices.includes(entry.line) || options.carried.narration.includes(entry.line)))));
+  const afterThisStep = (entry: PendingPersonLine): PendingPersonLine | null =>
+    leftBehind(entry) ? null : handed.includes(entry) ? { ...entry, handed: true as const } : entry;
   return {
     lines: handed.map((entry) => entry.line),
     // Whether a line kept for the reply is among them.
     reply: handed.some((entry) => entry.reply === true),
     said: () => {
-      // A record that could not be read is left as it is.
-      if (read === "") return;
+      // A record that could not be read is left as it is, and one this step
+      // changes nothing in.
+      if (read === "" || (handed.length === 0 && !saved.lines.some(leftBehind))) return;
       try {
-        const waiting = saved.lines
-          .filter((entry) => entry.reply === true || !handed.includes(entry))
-          .map((entry) => (entry.reply === true && handed.includes(entry) ? { ...entry, handed: true as const } : entry));
+        const waiting = saved.lines.map(afterThisStep).filter((entry): entry is PendingPersonLine => entry !== null);
         const now = record();
         if (now === read) {
           writePendingPersonLines(projectDir, path, work, { lines: waiting, said: saved.said });
           return;
         }
-        // Each entry as read becomes what `waiting` made of it (gone when it was
-        // handed, or out of this turn or past its age); an entry the read never
-        // saw, or one changed since, stays as it is now.
+        // Each entry as read becomes what `waiting` made of it (marked when this
+        // step hands it, gone when an earlier step did, or out of this turn or
+        // past its age); an entry the read never saw, or one changed since,
+        // stays as it is now.
         const becomes = new Map<string, Array<PendingPersonLine | null>>();
         for (const entry of saved.lines) {
           const key = JSON.stringify(entry);
-          const next = !handed.includes(entry) ? entry : entry.reply === true ? { ...entry, handed: true as const } : null;
-          becomes.set(key, [...(becomes.get(key) ?? []), next]);
+          becomes.set(key, [...(becomes.get(key) ?? []), afterThisStep(entry)]);
         }
         const seen = new Map<string, number>();
         for (const entry of entries(raw(read).lines)) {
@@ -3559,6 +3617,7 @@ export function carryPendingPersonLines(
   sessionId: string | null,
   // The person wrote (the prompt hook): a reply line a step carried in the turn
   // that just ended was said there, so it goes; one no step carried follows them.
+  // An ordinary line a step carried goes either way.
   options: { afterPrompt?: boolean } = {},
 ): void {
   if (!sessionId) return;
@@ -3567,14 +3626,16 @@ export function carryPendingPersonLines(
   try {
     const raw = JSON.parse(readFileSync(path, "utf-8")) as { work?: unknown; lines?: unknown; said?: unknown };
     const now = Date.now();
+    const carried = (entry: PendingPersonLine): boolean =>
+      entry.handed === true && (options.afterPrompt === true || entry.reply !== true);
     const waiting = (Array.isArray(raw.lines) ? raw.lines : []).filter((entry): entry is PendingPersonLine =>
       entry !== null && typeof entry === "object" &&
       typeof (entry as PendingPersonLine).line === "string" &&
       typeof (entry as PendingPersonLine).at === "number" &&
       ((entry as PendingPersonLine).reply === true || now - (entry as PendingPersonLine).at <= PENDING_PERSON_LINES_MAX_AGE_MS) &&
-      !(options.afterPrompt === true && (entry as PendingPersonLine).handed === true));
-    const dropped = options.afterPrompt === true &&
-      (Array.isArray(raw.lines) ? raw.lines : []).some((entry) => (entry as PendingPersonLine)?.handed === true);
+      !carried(entry as PendingPersonLine));
+    const dropped = (Array.isArray(raw.lines) ? raw.lines : [])
+      .some((entry) => entry !== null && typeof entry === "object" && carried(entry as PendingPersonLine));
     if (waiting.length === 0 && !dropped) return;
     const { turn, work } = personTurnAndWork(projectDir);
     // What this chat already heard belongs to the work it heard it on.
@@ -3592,6 +3653,60 @@ export function carryPendingPersonLines(
     });
   } catch {
     // A line the person may miss never blocks the turn or creation.
+  }
+}
+
+// Where a hook shows the marked lines, the call that ends the turn in a question
+// (a question the agent logs before it asks it, one of the engine's own, or a
+// Construction checkpoint's) is
+// the last the person sees before they answer, so the lines kept for the reply
+// become lines this command wrote: the shell hook after it shows them, above the
+// box, and takes them (markedLinesMessage). Called once the call's output is
+// written; a line it cannot rewrite waits for the gate's box or the turn's end.
+export function showReplyLinesWithThisCall(projectDir: string, sessionId: string): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    if (!saved.lines.some((entry) => entry.reply === true)) return;
+    const at = Date.now();
+    const lines = saved.lines.map((entry): PendingPersonLine =>
+      entry.reply === true ? { line: entry.line, at, turn, tool: true } : entry);
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    // They wait for the gate's box or the turn's end.
+  }
+}
+
+// The opening words of the line Reverse Engineering's redo says; aidlc-jump.ts
+// builds that line from them (reverseEngineeringRedoNotice).
+export const REVERSE_ENGINEERING_REDO_LEAD = "Once you approve the code's documentation, we're back at ";
+
+/**
+ * The agent left the step that carried these lines for a skip, for any reason,
+ * before they wrote again: the handed ordinary lines wait again for the next
+ * step the agent speaks from. A line `leaveOut`
+ * names (one about the skipped stage itself), handed or still waiting, goes.
+ */
+export function bringBackHandedPersonLines(
+  projectDir: string,
+  sessionId: string,
+  leaveOut: (line: string) => boolean,
+): void {
+  const path = pendingPersonLinesPath(projectDir, sessionId);
+  if (!path || !existsSync(path)) return;
+  const { turn, work } = personTurnAndWork(projectDir);
+  try {
+    const saved = readPendingPersonLines(path, turn, work);
+    const lines = saved.lines
+      .filter((entry) => !leaveOut(entry.line))
+      .map((entry): PendingPersonLine => entry.handed !== true || entry.reply === true
+        ? entry
+        : { line: entry.line, at: entry.at, turn: entry.turn, ...(entry.tool === true ? { tool: true as const } : {}) });
+    writePendingPersonLines(projectDir, path, work, { lines, said: saved.said });
+  } catch {
+    /* the lines stay as they were */
   }
 }
 

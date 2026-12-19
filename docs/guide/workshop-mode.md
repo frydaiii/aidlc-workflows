@@ -295,9 +295,10 @@ Normal scoped `next`, lifecycle, review, and gate work is offline-first. Network
 access is confined to explicit claim, share, publish, status, pin, and merge-ref
 verification operations, and to the board on a checkout that holds no Unit
 claim: each `/aidlc` there in team mode fetches the teams' claim refs, and only
-those, from the shared remote (best effort, a few seconds at most, no prompt;
-when the remote does not answer, the board says once that it shows what this
-clone last saw).
+those, from the shared remote (it waits up to five seconds for an answer, up to
+thirty on a computer where that remote has lately been slow or silent, and never
+asks you to sign in; when no answer comes in that time, the board says once that
+it shows what this clone last saw).
 
 ### Claim, build, and publish
 
@@ -421,7 +422,9 @@ with git object plumbing, not by merging or creating a worktree:
   open, under either verdict, with each finding's id, severity and what the
   approval recorded for it;
 - for a Unit that ran Code Generation, the plan fingerprint and either its
-  approval or the record that it was built with plan approval off;
+  approval or the record that it was built with plan approval off, a
+  `unit-test-instructions.md` that is not blank, and a Testing Contract in the
+  plan that still matches the project's current one;
 - the candidate state row;
 - the transportable team audit shard;
 - a merge with main that leaves no file in conflict, tried with
@@ -431,7 +434,8 @@ with git object plumbing, not by merging or creating a worktree:
   bring the owner nothing).
 
 **Trust model.** The claim-bound team shard may carry that team's own
-attempt-keyed `UNIT_COMPLETED`, team-gate, and reviewer receipts. Those rows are
+attempt-keyed `UNIT_COMPLETED`, team-gate, reviewer, and plan approval
+(`PLAN_APPROVAL_RECORDED`, `PLAN_APPROVAL_SKIPPED`) receipts. Those rows are
 team assertions: pin re-verifies required artifacts and fingerprints, and the
 human reviews the remaining trust at the pinned merge gate. A team shard may
 never carry `HUMAN_TURN`, `MERGE_DISPATCH_*`, `UNIT_MERGED`, a unit-merge gate,
@@ -645,6 +649,17 @@ its own, or the workspace's own repository), choosing **Several teams or people*
 `Home Location`, and whoever takes a Unit builds it as a piece of work of its own.
 Each of them needs to reach the lead's project's repository with their own login.
 
+Each repo's Units start from, and are merged back into, one branch: the one your
+team named for that repo (its line in team.md), else the repo's default branch.
+The share question names them ("Work on the Units starts from the main branch in
+checkout and the develop branch in billing, and is merged back into the same
+branch; tell me if one of them should be a different branch."); name another and
+AI-DLC writes it in your team.md. Everyone who takes a Unit starts from that
+branch, whatever their own clone's default is, and a Unit counts as merged once
+it is in that branch. When code you have in a repo has not reached that branch
+yet (commits not pushed or merged, or changes not committed), the share question
+says so, and your board says it while a Unit there is left to take.
+
 Before Build and Test at the lead's project, when this checkout does not have
 every merged Unit yet (on the workspace's own repository, your main is behind
 its remote by their merges), AI-DLC asks once: "Every Unit is merged, and your
@@ -761,8 +776,8 @@ taken is offered, once each. A Unit that waits on another is listed as waiting
 until that Unit is done at the lead's project, and a Unit already being built is
 listed with who took it and where (a build in a default space by who took it
 alone), or as being built at the lead's project. AI-DLC reads the lead's project's claims as the
-lead's project has them now, once per chat and at each look while nothing is ready, so
-nobody has to fetch.
+lead's project has them now, once per chat, at each look while nothing is ready, and
+again at your next message when a look could not read them, so nobody has to fetch.
 
 Picking one runs `aidlc unit take <unit> --plan <work id> --from <address>`, the
 address of the code repository the plan is shared in. Its claim there is the take: the first take wins, and anyone after it is told who
@@ -776,8 +791,8 @@ notes stay theirs. A file the lead changed after its stage was approved goes as
 the lead changed it, and the take says so ("from what the lead approved, with
 the requirements as the lead changed them since"): its stage gets no approval
 time in `approved-inputs.md`, and at that share the lead hears that anyone
-already building keeps the version they have until the lead redoes that stage,
-which then sends it to them. The take also says who last changed the plan and
+already building keeps the version they have until the lead tells AI-DLC to send
+it to them. The take also says who last changed the plan and
 when, by the name git gives that change (`ana last changed the plan on 9 Dec.`,
 where ana is the lead), and names any check the plan has off that you normally
 have on, such as plan approval, and that you can turn it back on
@@ -970,7 +985,8 @@ or a Unit waits for someone to take it,
 and at each step that shows or acts on them, and
 checks every pushed Unit's repos against their integration branch, with the
 lead's own login and never a password prompt, then shows the board (when a
-remote cannot be reached, one line says the board may be behind):
+remote cannot be reached, one line says the board may be behind, and your next message
+looks again):
 
 ```text
 Units of checkout-revamp:
@@ -1214,7 +1230,8 @@ waits for your answer".
 An approved change is written into the lead's record, and the stages there
 that used it stay current, so nothing at the lead's project is asked again. Every team
 whose Unit's stages read it gets the new version on its claim (a Unit's build
-fetches its claim from the lead's project once per chat, and when it takes or pushes) and
+fetches its claim from the lead's project once per chat, when it takes or pushes, and again
+at your next message when a look could not read it) and
 hears it once, on every Guard Policy, with who made the change; a team that pushed already hears it as a
 fact, and the others hear the offer to redo a stage that used it:
 "ana changed the requirements after Functional Design used them. I'm keeping
@@ -1229,6 +1246,19 @@ already done and merged hears once that the input changed and the Unit is done,
 with an offer to start follow-up work; the done Unit is never reopened. A
 change turned down reaches the team that proposed it once, with the owner's
 words.
+
+The lead can also change a shared input themselves, with no team proposing it:
+at their project they say the change, or edit their copy and ask AI-DLC to send
+it, and it reaches each team building with it as an approved change does, once.
+When the agent has written the text since the lead's last message, in their
+copy or in a file of its own, the change is not sent yet: AI-DLC says how long
+the new text is against the one on the plan and where it is, and it goes when
+the lead says yes. A lead who says they do not need to see it reads that line
+once too, and their yes sends it. Each send says the two lengths. A text in a
+file written before their message goes at once, as a draft they were shown
+does, and so does a copy the agent rewrote through a shell. To take a change
+back, ask the agent to send the text that was there before, from the plan's
+history or a team's copy.
 
 When the lead's work is finished (its last stage approved) or archived, its
 plan says closed: a look passes it by, and a teammate who asks what they can
@@ -1271,8 +1301,9 @@ it says in one line who took which Unit. Nothing is asked again. The lead's proj
 take once its Units are being built: once when a chat starts, and once at each
 boundary between Units, however many steps that takes, so the lead never fetches
 for it and never starts a Unit a teammate took; once every Unit is built there,
-it no longer looks. Each look takes a few seconds at
-most, and nothing is said when the remote cannot be reached. The board names each
+it no longer looks. Each look waits up to five seconds for an answer, up to
+thirty on a computer where the remote has lately been slow or silent, and
+nothing is said when the remote cannot be reached. The board names each
 teammate by their own git name.
 
 The lead's sign-off is off by default. With `aidlc unit lead-sign-off on` at

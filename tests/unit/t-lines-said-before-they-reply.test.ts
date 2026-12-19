@@ -483,14 +483,16 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     writeFileSync(record(proj), `${JSON.stringify(saved)}\n`, "utf-8");
   };
 
-  test("with nothing written since the read, the handed lines go and nothing else changes", () => {
+  test("with nothing written since the read, the handed lines are marked and nothing else changes", () => {
     const proj = project();
     expect(addPendingPersonLines(proj, SESSION, ["First line."])).toBe(true);
     expect(addPendingPersonLines(proj, SESSION, ["Reply line."], { forReply: true })).toBe(true);
     const read = pendingPersonLines(proj, SESSION);
     expect(read.lines).toEqual(["First line.", "Reply line."]);
     read.said();
-    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["Reply line.", true]]);
+    expect(raw(proj).lines.map((entry) => [entry.line, entry.handed])).toEqual([["First line.", true], ["Reply line.", true]]);
+    // The ordinary line rides no later step; the reply line does, until the person writes.
+    expect(pendingPersonLines(proj, SESSION).lines).toEqual(["Reply line."]);
   });
 
   test("a line queued after the read, even in the same words as one it handed, stays with its time and flags", () => {
@@ -503,8 +505,12 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj).lines;
-    expect(after.map((entry) => entry.line)).toEqual(["Same words.", "Kept for the reply."]);
-    expect(after[1]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[1].turn, reply: true });
+    expect(after.map((entry) => [entry.line, entry.handed])).toEqual([
+      ["Same words.", true],
+      ["Same words.", undefined],
+      ["Kept for the reply.", undefined],
+    ]);
+    expect(after[2]).toEqual({ line: "Kept for the reply.", at: 1234, turn: after[2].turn, reply: true });
   });
 
   test("a carry and a heard mark written after the read stay as written", () => {
@@ -517,7 +523,10 @@ describe("t-lines-said-before-they-reply: said() keeps what was written after th
     });
     read.said();
     const after = raw(proj);
-    expect(after.lines).toEqual([{ line: "Carried line.", at: after.lines[0].at, turn: "another-turn" }]);
+    expect(after.lines).toEqual([
+      { line: "Handed line.", at: after.lines[0].at, turn: after.lines[0].turn, handed: true },
+      { line: "Carried line.", at: after.lines[1].at, turn: "another-turn" },
+    ]);
     expect(after.said).toEqual(["Heard elsewhere."]);
   });
 });
@@ -608,8 +617,9 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     expect(shell(proj)).toBe("");
   });
 
-  // A marked line kept for the reply (a landing settled by hand) is the gate's box's or the Stop hook's to show, so on
-  // the interactive CLI nothing before them hands it to the agent or shows it mid-turn.
+  // A line kept for the reply (a landing settled by hand), marked by its writer or not, is a hook's to show on the
+  // interactive CLI, so nothing hands it to the agent: the shell hook after the call that ends the turn in a question
+  // (a question the agent logs before asking it), else the gate's box or the Stop hook.
   const REPLY = "Landed Unit beta with src/shared.ts settled by hand against what was already on main.";
   function replyWaiting(): string {
     const proj = project();
@@ -628,13 +638,50 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
     return JSON.parse(run.stdout.trim().split("\n").at(-1) ?? "{}") as Record<string, unknown>;
   }
 
-  test("one kept for the reply: on the interactive CLI no step, no logged question and no shell call hands or shows it", () => {
+  const shownReply = `${JSON.stringify({ systemMessage: REPLY })}\n`;
+
+  test("one kept for the reply: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it once", () => {
     const proj = replyWaiting();
     const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
     expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
-    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
     expect(shell(proj)).toBe("");
     expect(left(proj)).toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+    expect(shell(proj)).toBe("");
+  });
+
+  // Seen on Claude Code: a line kept for the reply that its writer did not mark rode every step and the logged
+  // question to the agent, and the agent asked in its box with no message before it, so the person never read it.
+  test("one kept for the reply with no mark of its writer's: on the interactive CLI no step and no logged question hands it, and the shell call after the logged question shows it", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const step = runOrchestrateNext(ORCH, proj, [], { env: cli(proj) });
+    expect(notices(step.directive ?? {}), step.out).not.toContain(REPLY);
+    expect(notices(logged(proj, cli(proj)))).not.toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
+  });
+
+  // Said means shown: answering the box the agent logged, before any hook showed the line, does not count it said.
+  test("one kept for the reply stays waiting when the person answers the logged box before any hook showed it, and the next shell call shows it once", () => {
+    const proj = project();
+    created(proj, "poc", "build a lunch poll");
+    expect(addPendingPersonLines(proj, SESSION, [REPLY], { forReply: true })).toBe(true);
+    const question = "Build and Test failed: how would you like to proceed?";
+    logged(proj, cli(proj));
+    const questions = [{ question, options: [{ label: "Accept failure" }, { label: "Abort" }] }];
+    const answered = spawnSync(BUN, [AIDLC, "engine", "hook", "record-human-turn"], {
+      encoding: "utf-8", cwd: proj, env: cli(proj), timeout: remainingOperationTimeoutMs(NATIVE_STARTUP_TIMEOUT_MS),
+      input: JSON.stringify({ hook_event_name: "PostToolUse", session_id: SESSION, tool_name: "AskUserQuestion",
+        tool_input: { questions }, tool_response: { questions, answers: { [question]: "Accept failure" } } }),
+    });
+    expect(answered.status, `${answered.stdout}${answered.stderr}`).toBe(0);
+    expect(left(proj)).toContain(REPLY);
+    expect(shell(proj)).toBe(shownReply);
+    expect(left(proj)).not.toContain(REPLY);
   });
 
   test("one kept for the reply, off the interactive CLI: the step and the logged question carry it, as before", () => {
@@ -648,7 +695,8 @@ describe("t-lines-said-before-they-reply: a marked line is taken once before the
 // A step `next` hands back unchanged (the step already issued for the same state, which fits one message) carries
 // the lines kept since it was issued, as every step the agent speaks from does, under the same order. It is
 // still the step already issued: the marker is not written again. A prompt hook that runs `next` ahead of the agent
-// (Kiro CLI's, for a typed /aidlc with an exact flag) may never hand its step on, so it leaves them for the agent's.
+// (Kiro CLI's, for a typed /aidlc with an exact flag) gets them on that step too, and counts them said itself once
+// its output holds the step, so until then they wait.
 describe("t-lines-said-before-they-reply: a line kept while the step stays the same rides the step handed back", () => {
   const KEY_LINE = "Your message looked like it held a key or password. AI-DLC keeps it out of its committed record, " +
     "but this chat still received it, so if it is real, change it where it was issued.";
@@ -748,7 +796,7 @@ describe("t-lines-said-before-they-reply: a line kept while the step stays the s
     expect(pendingPersonLines(proj, SESSION).lines).not.toContain(LANDED);
   });
 
-  test("on Kiro CLI, the prompt hook's own next ahead of the agent leaves the line for the agent's step", () => {
+  test("on Kiro CLI, the prompt hook's own next ahead of the agent carries the line and leaves counting it to the hook", () => {
     const proj = installedAtReverseEngineering("kiro", ".kiro");
     const engine = join(proj, ".kiro", "tools", "aidlc-orchestrate.ts");
     const first = runOrchestrateNext(engine, proj, [], { env: chatIn(proj) });
@@ -760,8 +808,9 @@ describe("t-lines-said-before-they-reply: a line kept while the step stays the s
     const ahead = runOrchestrateNext(engine, proj, ["--resume"], { env: chatIn(proj, { [HOOK_PRE_DISPATCH_ENV]: "1" }) });
     expect(ahead.directive?.kind, ahead.out).toBe("run-stage");
     expect(revision(proj)).toBe(issued);
-    expect(notices(ahead.directive ?? {})).not.toContain(KEPT);
+    expect(notices(ahead.directive ?? {}).filter((line) => line === KEPT), ahead.out).toHaveLength(1);
     expect(pendingPersonLines(proj, SESSION).lines).toContain(KEPT);
+    // No hook wrote that step out here, so the agent's own step still carries it.
     const own = runOrchestrateNext(engine, proj, [], { env: chatIn(proj) });
     expect(notices(own.directive ?? {}).filter((line) => line === KEPT), own.out).toHaveLength(1);
   });
